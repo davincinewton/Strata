@@ -1,11 +1,13 @@
-"""The opt-in routed-expert override (#9554) reaches the run config from setup's command line.
+"""The opt-in routed-expert override (#9554) reaches the run config from setup's command line or its question.
 
 What these tests pin:
   * --moe-top-k's value is a whole number in the engine's 1..16 range, checked at the command line;
   * explicit_args names --moe-top-k and --moe-topk-norm-calibration when the run sets them, and nothing when it does not
     (the default path is unchanged);
   * a first install writes them into the config's args and user_args; a setup run again keeps them, a new value replaces
-    the earlier one, and an explicit "none" turns a kept calibration off.
+    the earlier one, and an explicit "none" turns a kept calibration off;
+  * moe_override_choice: a word on the command line wins, --yes keeps it off, otherwise the run is asked - the width
+    (1-16, default 16) and the calibration (token_alpha, default) - and the answers are what setup writes.
 """
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -97,6 +100,53 @@ class ConfigWrite(unittest.TestCase):
         self.write(setup.explicit_args(run(16, "token_alpha")))
         out = self.write(setup.explicit_args(run(None, "none")))
         self.assertEqual(self.value(out, "--moe-topk-norm-calibration"), "none")
+
+    def test_the_question_answer_reaches_the_run_config(self):
+        a = types.SimpleNamespace(vram_reserve_mib=None, moe_top_k=None, moe_topk_norm_calibration=None, yes=False)
+        with mock.patch.object(setup, "ask", side_effect=["y", "16", "token_alpha"]), \
+             mock.patch.object(setup, "say"):
+            a.moe_top_k, a.moe_topk_norm_calibration = setup.moe_override_choice(a)   # what install_qwen4 does
+        out = self.write(setup.explicit_args(a))
+        self.assertEqual(self.value(out, "--moe-top-k"), "16")
+        self.assertEqual(self.value(out, "--moe-topk-norm-calibration"), "token_alpha")
+
+
+class MoeOverrideChoice(unittest.TestCase):
+    def test_a_word_on_the_command_line_wins_and_nothing_is_asked(self):
+        a = types.SimpleNamespace(moe_top_k=8, moe_topk_norm_calibration="none", yes=False)
+        with mock.patch.object(setup, "ask", side_effect=AssertionError("must not ask")) as amock, \
+             mock.patch.object(setup, "say"):
+            self.assertEqual(setup.moe_override_choice(a), (8, "none"))
+        amock.assert_not_called()
+
+    def test_yes_keeps_it_off_and_asks_nothing(self):
+        a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=True)
+        with mock.patch.object(setup, "ask", side_effect=AssertionError("must not ask")), \
+             mock.patch.object(setup, "say"):
+            self.assertEqual(setup.moe_override_choice(a), (None, None))
+
+    def test_saying_no_writes_nothing(self):
+        a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=False)
+        with mock.patch.object(setup, "ask", return_value="n") as amock, \
+             mock.patch.object(setup, "say"):
+            self.assertEqual(setup.moe_override_choice(a), (None, None))
+        self.assertEqual(amock.call_count, 1)                     # the opt-in question only, no width or calibration
+
+    def test_opting_in_asks_the_width_and_the_calibration(self):
+        a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=False)
+        with mock.patch.object(setup, "ask", side_effect=["y", "8", "none"]) as amock, \
+             mock.patch.object(setup, "say"):
+            self.assertEqual(setup.moe_override_choice(a), (8, "none"))
+        self.assertEqual(amock.call_args_list[0].args[0], "Use the routed-expert override?")
+        self.assertEqual(amock.call_count, 3)
+
+    def test_the_defaults_are_the_width_and_calibration_the_feature_was_tested_with(self):
+        a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=False)
+        with mock.patch.object(setup, "ask", side_effect=["y", "16", "token_alpha"]) as amock, \
+             mock.patch.object(setup, "say"):
+            self.assertEqual(setup.moe_override_choice(a), (16, "token_alpha"))
+        self.assertEqual(amock.call_args_list[1].args[2], "16")            # Enter on the width: 16
+        self.assertEqual(amock.call_args_list[2].args[2], "token_alpha")   # Enter on the calibration: token_alpha
 
 
 if __name__ == "__main__":

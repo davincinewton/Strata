@@ -12,12 +12,12 @@ shared by the CPU and the GPU). Strata runs there through the same HIP backend a
 
 ## Quick start
 
-Use the [current release](https://github.com/Niko1221/Strata/releases/latest). You do not need to build ROCm for a packaged install.
+Use the [current release](https://github.com/davincinewton/Strata/releases/latest). You do not need to build ROCm for a packaged install.
 
 | System | What to install | Engine variant |
 | --- | --- | --- |
-| Linux | `Strata-0.2.30-linux-x86_64.AppImage` (it downloads the engine on first start), or `strata launch` | `linux-x86_64-hip-halo` |
-| Windows | `Strata-0.2.30-windows-x64-setup.exe` (it downloads the engine on first start), or `strata launch` | `windows-x86_64-hip-rdna3` |
+| Linux | `Strata-0.2.31-linux-x86_64.AppImage` (it downloads the engine on first start), or `strata launch` | `linux-x86_64-hip-halo` |
+| Windows | `Strata-0.2.31-windows-x64-setup.exe` (it downloads the engine on first start), or `strata launch` | `windows-x86_64-hip-rdna3` |
 
 Packaged engines carry the matching hipBLASLt tuning table for gfx1151 and select it on their own. Setup recognizes `gfx1151` and
 PCI ID `1002:1586`; other integrated Radeon chips have separate support limits. Unified memory is counted once. Setup does not
@@ -70,7 +70,7 @@ the default is about half of the RAM) and `amd_iommu=off`. Both are host setting
 The engine build needs no llama.cpp checkout.
 
 ```sh
-git clone https://github.com/Niko1221/Strata.git && cd Strata
+git clone https://github.com/davincinewton/Strata.git && cd Strata
 cmake -S engine -B build-halo -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DSTRATA_ENABLE_HIP=ON -DSTRATA_ENABLE_CUDA=OFF \
   -DCMAKE_HIP_ARCHITECTURES=gfx1151 \

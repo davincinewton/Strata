@@ -299,12 +299,12 @@ LLAMA_CPP_COMMIT = "3cf03257f219afbe7334045ff7c6a06ac68c627d"
 # "https://github.com/<you>/Strata/releases/latest/download/" (or pass --prebuilt / set STRATA_PREBUILT_URL).
 # With the default, the release of this checkout's own version (PREBUILT_TAG_URL, CMakeLists.txt's version) is
 # tried first and the latest release is the fallback (#214): an older checkout keeps the engine it shipped with.
-PREBUILT_URL = "https://github.com/Niko1221/Strata/releases/latest/download/"
+PREBUILT_URL = "https://github.com/davincinewton/Strata/releases/latest/download/"
 # The repository the release assets and their SHA-256 come from; `engine_digest` reads the API here even
 # when --prebuilt points the download somewhere else, because the hash is only worth having if it comes
 # from somewhere the download does not.
-REPO = "Niko1221/Strata"
-PREBUILT_TAG_URL = "https://github.com/Niko1221/Strata/releases/download/v{version}/"
+REPO = "davincinewton/Strata"
+PREBUILT_TAG_URL = "https://github.com/davincinewton/Strata/releases/download/v{version}/"
 PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else "strata-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
@@ -6501,7 +6501,7 @@ def release_of(base: str) -> tuple[str, str | None] | None:
     against a release the user did not ask for, over the network, which is wrong twice over.
 
     The repository comes out of the URL when it names one, so a fork's own releases are checked against
-    the fork rather than against Niko1221/Strata (which never has the fork's tags, so the check would
+    the fork rather than against davincinewton/Strata (which never has the fork's tags, so the check would
     always fail).
     """
     m = re.search(r"https?://(?:www\.)?github\.com/([^/]+)/([^/]+)/releases/(?:download/v([^/]+)|latest)/",
@@ -9044,7 +9044,7 @@ def update_pull(argv: list) -> int | None:
     if repo is None:
         if source_download():
             say("  This copy of Strata was not made with git, so it cannot fetch new files itself. Download the newest one:")
-            say("    https://github.com/Niko1221/Strata/archive/refs/heads/main.zip")
+            say("    https://github.com/davincinewton/Strata/archive/refs/heads/main.zip")
             say(f"  unzip it anywhere and run {'START-HERE.bat' if WIN else './setup.sh'} in it: it finds the model files in Strata-data")
             say("  and sets itself up the same way - nothing big is downloaded again.")
             say("  Checking this copy's engine and settings meanwhile ...")
@@ -11735,6 +11735,26 @@ def qwen4_vision_wanted(a) -> bool:
     return getattr(a, "vision", None) not in ("no", "none")
 
 
+def moe_override_choice(a):
+    """The routed-expert override of this run (#9554): a word on the command line wins; `--yes` keeps it off; otherwise
+    asked, as pictures are: the width (1-16 routed experts per token at decode) and the norm calibration.  Returns the
+    values to write - (None, None) is off: the trained width, the stock weights.  What the answer is, setup writes into
+    the run config and keeps from the next run on (user_args), as an explicit flag would."""
+    k, cal = getattr(a, "moe_top_k", None), getattr(a, "moe_topk_norm_calibration", None)
+    if k is not None or cal is not None or a.yes:
+        return k, cal
+    say()
+    say("  MoE routed-expert override (opt-in, #9554): decode routes with a different number of experts per")
+    say("  token than the model was trained with - answers and speed change by design, and the engine runs it")
+    say("  without the MTP layer.  Off by default (the trained width).")
+    if ask("Use the routed-expert override?", ["y", "n"], "n", a.yes) != "y":
+        return None, None
+    k = int(ask("Top-k experts per token at decode (1-16)?", [str(i) for i in range(1, 17)], "16", a.yes))
+    cal = ask("Rescale the expert weights per token (token_alpha), or keep the stock weights (none)?",
+              ["token_alpha", "none"], "token_alpha", a.yes)
+    return k, cal
+
+
 def qwen4_mtp_choice(a) -> str | None:
     """What the person said about the MTP sidecar: "auto", "on", "off", or None (nothing: the family default, auto)."""
     word = getattr(a, "mtp", None)
@@ -13404,6 +13424,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         say("  Images: the model can also read pictures (screenshots, photos, scanned pages). The picture file comes")
         say("  with the model; the reader runs on the CPU, nothing is taken from the GPU.")
         vision = ask("Do you want images?", ["y", "n"], "y", a.yes) == "y"
+    a.moe_top_k, a.moe_topk_norm_calibration = moe_override_choice(a)   # the routed-expert override of this run (the question or the flags): written into the run config
     mtp_mode = qwen4_mtp_mode(a)
     effort = qwen4_effort(a)
     ple_asked = qwen4_ple_choice(a)
@@ -15208,8 +15229,8 @@ def main() -> int:
     ap.add_argument("--build", action="store_true", help="compile the engine instead of using the ready-made one")
     ap.add_argument("--moe-top-k", type=moe_top_k_value, metavar="N", default=None,
                     help="opt-in, experimental (#9554): decode routes with N (1-16) routed experts per token instead of the trained width; "
-                         "written to the model's run config and kept from the next run on. The engine runs the override without the MTP layer "
-                         "or a draft model; --spec is fine")
+                         "setup asks for it when it is not given, and the answer is written to the model's run config and kept from the next "
+                         "run on. The engine runs the override without the MTP layer or a draft model; --spec is fine")
     ap.add_argument("--moe-topk-norm-calibration", choices=("none", "token_alpha"), default=None,
                     help="with --moe-top-k N: rescale the renormalised expert weights per token by mass(top-N)/mass(top-trained) "
                          "(Watch Your Norms, arXiv:2612.13386), so the residual norm the MoE block adds stays what it was at training; "

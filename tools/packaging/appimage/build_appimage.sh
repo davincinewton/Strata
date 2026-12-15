@@ -27,7 +27,7 @@
 #   --commit C           full release commit (required)           --tree-hash T   whole-tree hash INT names (64 hex), or "skip" (not for a release)
 #   --state DIR          state + logs + markers (default /root/appimage-build)       --inputs DIR  folder with the uploaded inputs (default <state>/upload)
 #   --src-tgz FILE       `git archive` of the commit (embedded commit id is checked); default: git fetch of the commit from --git-url
-#   --git-url URL        default https://github.com/Niko1221/Strata.git
+#   --git-url URL        default https://github.com/davincinewton/Strata.git
 #   --terminal-archive FILE   prebuilt strata-terminal-<ver>-linux-x86_64.tar.gz (default: build it in stage terminal)
 #   --app-version V / --control-version V   expected versions (default: Cargo.toml and the staged Control decide; a given value must agree)
 #   --jobs N             cargo jobs (default: cores)               --manifest FILE   (default: inputs.manifest.json next to this script)
@@ -43,7 +43,7 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 STAGES="preflight jammy chroot-pkgs rust node inputs source terminal control prep build1 ldwrap build2 pack finish selftest report"
-COMMIT=; TREE=; STATE=/root/appimage-build; INPUTS=; SRC_TGZ=; GIT_URL=https://github.com/Niko1221/Strata.git; TERM_ARC=
+COMMIT=; TREE=; STATE=/root/appimage-build; INPUTS=; SRC_TGZ=; GIT_URL=https://github.com/davincinewton/Strata.git; TERM_ARC=
 AV_WANT=; CV_WANT=; JOBS=$(nproc 2>/dev/null || echo 8); MANIFEST=$HERE/inputs.manifest.json; BASE_TGZ=; MIRROR=; RUST_TC=
 FROM=; ONLY=; FORCE=; LIST=0; WANT=
 J=/opt/jammy

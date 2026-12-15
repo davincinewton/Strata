@@ -49,6 +49,7 @@ class ShapeEngineBuild(unittest.TestCase):
                     mock.patch.object(setup, "run", side_effect=fake_run), \
                     mock.patch.object(setup, "gpus", return_value=list(cards)), \
                     mock.patch.object(setup, "install_build_tools", tools), \
+                    mock.patch.object(setup, "ensure_build_tools", lambda: ("/usr/bin/cmake", "/usr/bin/ninja")), \
                     mock.patch.object(setup.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \
                     mock.patch.object(setup.sys, "platform", "linux"), \
                     contextlib.redirect_stdout(io.StringIO()):

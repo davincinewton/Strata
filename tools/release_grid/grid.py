@@ -40,7 +40,7 @@ import grid_lib as gl  # noqa: E402
 
 SCRIPTS = ["grid_lib.py", "cell_runner.py", "fetch_models.py", "vram_hog.cu", "usage/usage_suite.py", "models.lock.json", "cells.json"]
 JOBQ = os.environ.get("GRID_JOBQ") or r"C:\Users\AI-Server\Desktop\Strata\phaseA-tests\jobq\jobq.py"
-GH_DOWNLOAD = "https://github.com/Niko1221/Strata/releases/download/%s"
+GH_DOWNLOAD = "https://github.com/davincinewton/Strata/releases/download/%s"
 
 
 # ---------------------------------------------------------------------------------------------------------------- plan
@@ -309,7 +309,7 @@ def stage_assets(tag: str, variants, cache: Path) -> list:
     feed_files = ["install.sh", "install-manifest.txt", "strata-feed.json", "strata-feed.json.sig", "strata-control-*-linux-x86_64.tar.gz"]
     pats = feed_files + ["strata-*-linux-x86_64-*%s.tar.gz" % v for v in variants]
     for pat in pats:
-        sh(["gh", "release", "download", tag, "-R", "Niko1221/Strata", "-p", pat, "-D", str(dest), "--clobber"], timeout=3600)
+        sh(["gh", "release", "download", tag, "-R", "davincinewton/Strata", "-p", pat, "-D", str(dest), "--clobber"], timeout=3600)
     return sorted(dest.iterdir())
 
 
