@@ -10273,9 +10273,13 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
                  and prev.get("version") == ver and prev.get("src") == src_hash and not stale_binary(out_dir / exe_name)
                  and {str(a) for a in archs_now} <= set(arch_names(prev.get("archs"))))
     if engine_ok and not reader_needed:
+        if hip and not prev.get("lib_dirs"):
+            prev["lib_dirs"] = rocm_root(archs_now)[1]          # a build from before the stamp recorded the ROCm libraries
+            (out_dir / "BUILD.json").write_text(json.dumps(prev, indent=2))
         ok(f"engine already built for this PC ({ver}, source unchanged): nothing to compile")
         return out_dir
     target = ""
+    hip_libs = list(prev.get("lib_dirs") or []) if hip else []
     if not engine_ok:
         cmake, ninja = ensure_build_tools()              # the venv's cmake and ninja (pip-installed when missing), as cmake_build finds them
         cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja",
@@ -10303,6 +10307,7 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
                     fail("a C++ compiler is needed to compile the AMD engine",
                          "Ubuntu/Debian: sudo apt install build-essential   Fedora: sudo dnf install gcc-c++")
                 root, dirs = rocm_root(archs_now)
+                hip_libs = dirs
                 libs = [str(Path(d).parent) for d in dirs[1:]]
                 bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
                                root / "amdgcn" / "bitcode")
@@ -10347,6 +10352,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
         dst = out_dir / exe_name                         # the engine is kept as it is; only the reader is (re)built below
     meta = {"version": ver, "backend": backend_word, "source": "local", "shape": shape,
             "entrypoint": exe_name, "src": src_hash, "archs": archs_now}
+    if hip:
+        meta["lib_dirs"] = hip_libs            # the ROCm library folders the engine loads at a start: serve puts them on the dynamic-library path
     if shape == shape_engine.Q4_LITE_SHAPE and images:
         # The feed's strata-q4-lite component carries the CPU image reader (strata-vision) beside `strata`, and pictures are
         # on by default for Qwen4: a local build gets the same reader - tools/vision without CUDA, a C++ compile that needs
@@ -10381,7 +10388,7 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
                 exe_path = eng / shape_engine.exe_name(shape)
                 SHAPE_ENGINE["local_exe"] = str(exe_path)
                 meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-                lib_dirs = cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else []
+                lib_dirs = meta.get("lib_dirs") or (cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else [])
                 return llama, eng, meta, lib_dirs, gpu, "none"
     found = shape_engine_fetch(a)
     if found is None:
