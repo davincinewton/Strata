@@ -149,5 +149,21 @@ class MoeOverrideChoice(unittest.TestCase):
         self.assertEqual(amock.call_args_list[2].args[2], "token_alpha")   # Enter on the calibration: token_alpha
 
 
+class MtpAfterOverride(unittest.TestCase):
+    def test_the_override_turns_mtp_off_and_drops_its_keys(self):
+        a = types.SimpleNamespace(moe_top_k=16, mtp=None)
+        self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "off")
+        self.assertEqual(a.mtp, "off")        # qwen4_off_cleaner takes the config's MTP keys with an --mtp off
+
+    def test_without_the_override_mtp_is_untouched(self):
+        a = types.SimpleNamespace(moe_top_k=None, mtp=None)
+        self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "auto")
+        self.assertIsNone(a.mtp)
+
+    def test_an_explicit_mtp_off_stays_off(self):
+        a = types.SimpleNamespace(moe_top_k=16, mtp="off")
+        self.assertEqual(setup.qwen4_mtp_after_override(a, "off"), "off")
+
+
 if __name__ == "__main__":
     unittest.main()

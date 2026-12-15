@@ -11773,6 +11773,18 @@ def moe_override_choice(a):
     return k, cal
 
 
+def qwen4_mtp_after_override(a, mtp_mode: str) -> str:
+    """The routed-expert override runs without the MTP layer: the engine assumes the trained width and refuses the
+    combination at a start ("drop --mtp / --draft").  With the override on, MTP is off for this run - the config's MTP
+    keys go with it, as an explicit --mtp off takes them (qwen4_off_cleaner).  A width equal to the trained one would
+    allow MTP back, but only the engine can tell that; off is the pairing that starts, and --spec stays (the override
+    allows it)."""
+    if a.moe_top_k and mtp_mode != "off":
+        a.mtp = "off"
+        return "off"
+    return mtp_mode
+
+
 def qwen4_mtp_choice(a) -> str | None:
     """What the person said about the MTP sidecar: "auto", "on", "off", or None (nothing: the family default, auto)."""
     word = getattr(a, "mtp", None)
@@ -13444,6 +13456,10 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         vision = ask("Do you want images?", ["y", "n"], "y", a.yes) == "y"
     a.moe_top_k, a.moe_topk_norm_calibration = moe_override_choice(a)   # the routed-expert override of this run (the question or the flags): written into the run config
     mtp_mode = qwen4_mtp_mode(a)
+    after_override = qwen4_mtp_after_override(a, mtp_mode)
+    if after_override != mtp_mode:
+        say("  MTP: off - the routed-expert override (--moe-top-k) runs without the MTP layer; --spec stays")
+    mtp_mode = after_override
     effort = qwen4_effort(a)
     ple_asked = qwen4_ple_choice(a)
     rec = qwen4_fit.recommend(vram_gib, ram_gib, unified=unified, backend=backend)
