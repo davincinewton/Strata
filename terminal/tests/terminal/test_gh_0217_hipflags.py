@@ -16,9 +16,9 @@ class HipFlagsNameTheRootFirst(unittest.TestCase):
         text = (TERMINAL / relative).read_text(encoding="utf-8")
         return re.findall(r'CMAKE_HIP_FLAGS=([^"\n]*)"', text)
 
-    def test_setup_py_has_the_engine_and_the_picture_reader_builds(self):
+    def test_every_hip_build_in_setup_names_the_root_first(self):
         found = self.flags("setup.py")
-        self.assertEqual(len(found), 2, found)
+        self.assertEqual(len(found), 3, found)      # the main engine (build_engine_hip), the picture reader (build_vision_hip), and the q4_lite shape engine (--build)
         for flags in found:
             self.assertTrue(flags.startswith("-isystem {root}/include --rocm-path={root}"), flags)
 

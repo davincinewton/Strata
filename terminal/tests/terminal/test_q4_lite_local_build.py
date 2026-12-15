@@ -5,6 +5,8 @@ What these tests pin:
     nothing is fetched) and the local binary becomes the run config's exe;
   * build_shape_engine configures CMake with -DSTRATA_GEOMETRY=q4_lite and the CUDA backend, builds the `strata`
     target, and installs the binary + BUILD.json into engine-q4_lite/;
+  * on an AMD card (hip=True) the HIP toolchain is configured as build_engine_hip configures it: rocm_root (the
+    system's ROCm, else AMD's TheRock wheels), the compiler and library folders, and the build environment;
   * the CPU image reader (strata-vision, tools/vision without CUDA) is built beside it and recorded in BUILD.json -
     pictures are on by default for Qwen4 and the reader is the CPU one - and kept while the reader's source is
     unchanged (a second run does not recompile it); a run whose pictures decision is off (--vision no, or the
@@ -138,6 +140,7 @@ class BuildShapeEngineQ4Lite(unittest.TestCase):
         configure, build = self.run_calls[0], self.run_calls[1]
         self.assertEqual(configure[0], "/venv/bin/cmake")                   # the venv's cmake, as ensure_build_tools finds it
         self.assertEqual(configure[configure.index("-G") + 1], "Ninja")
+        self.assertIn("-DCMAKE_MAKE_PROGRAM=/venv/bin/ninja", configure)    # the venv's ninja is not on PATH: cmake is told where it is
         self.assertIn("-DSTRATA_GEOMETRY=q4_lite", configure)               # the geometry of Qwen4-35B-A3B
         self.assertIn("-DSTRATA_ENABLE_CUDA=ON", configure)
         self.assertIn("-DCMAKE_CUDA_ARCHITECTURES=86", configure)
@@ -180,6 +183,74 @@ class BuildShapeEngineQ4Lite(unittest.TestCase):
     def test_a_shape_without_a_local_build_is_not_compiled(self):
         # flash_next is the default geometry of the main engine (engine_step / build_engine), not a shape engine
         self.assertIsNone(self.setup.build_shape_engine("flash_next", {"index": 0, "arch": 86}, hip=False, cuda_tk=13, yes=True))
+
+
+class BuildShapeEngineQ4LiteHip(unittest.TestCase):
+    """The AMD path (hip=True): the HIP toolchain is set up as build_engine_hip sets it - rocm_root (the system's
+    ROCm, else AMD's TheRock wheels fetched into .venv), the compiler and the library folders given to cmake, and the
+    build environment (ROCM_PATH, HIP_PATH, ...) - so `--build` on an AMD card fetches its toolchain and compiles."""
+
+    def test_the_hip_toolchain_is_configured_as_build_engine_hip_configures_it(self):
+        import os
+
+        import setup as strata_setup
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "engine"
+            src.mkdir()
+            (src / "CMakeLists.txt").write_text("project(strata)")
+            home = Path(td) / "home"
+            root = Path(td) / "root"
+            (root / "tools" / "vision").mkdir(parents=True)
+            rocm = Path("/opt/rocm")
+            run_calls: list[list[str]] = []
+
+            def fake_run(cmd):
+                run_calls.append([str(x) for x in cmd])
+                if any(str(x) == "--build" for x in cmd):
+                    d = src / "build-q4_lite"
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / EXE).write_bytes(b"ELF")
+
+            def fake_cmake_build(csrc, bdir, target, defs, vcvars, bat_name):
+                if target == "strata-vision":                  # the CPU image reader, as in the CUDA path
+                    (Path(bdir) / "bin").mkdir(parents=True, exist_ok=True)
+                    (Path(bdir) / "bin" / VEXE).write_bytes(b"ELF")
+
+            with mock.patch.object(strata_setup, "engine_src", return_value=src), \
+                 mock.patch.object(strata_setup, "home", return_value=home), \
+                 mock.patch.object(strata_setup, "ROOT", root), \
+                 mock.patch.object(strata_setup, "source_hash", return_value="fake-vsrc"), \
+                 mock.patch.object(strata_setup, "ensure_build_tools", return_value=("/venv/bin/cmake", "/venv/bin/ninja")), \
+                 mock.patch.object(strata_setup.shutil, "which",
+                                   side_effect=lambda n: "/usr/bin/g++" if n in ("c++", "g++") else None), \
+                 mock.patch.object(strata_setup, "rocm_root",
+                                   return_value=(rocm, [str(rocm / "lib"),
+                                                        "/venv/site-packages/_rocm_sdk_libraries_gfx103X_all/lib"])) as rmock, \
+                 mock.patch.object(strata_setup, "rocm_clang", return_value=rocm / "llvm" / "bin" / "clang++"), \
+                 mock.patch.dict(os.environ), \
+                 mock.patch.object(strata_setup, "run", side_effect=fake_run), \
+                 mock.patch.object(strata_setup, "cmake_build", side_effect=fake_cmake_build):
+                eng = strata_setup.build_shape_engine("q4_lite", {"index": 0, "arch": "gfx1030"}, hip=True, cuda_tk=None, yes=True)
+                configure = run_calls[0]
+                rmock.assert_called_once_with(["gfx1030"])                   # the card's architecture, to rocm_root
+                self.assertIn("-DSTRATA_GEOMETRY=q4_lite", configure)
+                self.assertIn("-DSTRATA_ENABLE_HIP=ON", configure)
+                self.assertIn("-DSTRATA_ENABLE_CUDA=OFF", configure)
+                self.assertIn("-DCMAKE_HIP_ARCHITECTURES=gfx1030", configure)
+                self.assertIn("-DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++", configure)
+                self.assertIn("-DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm", configure)
+                prefix = next(d for d in configure if d.startswith("-DCMAKE_PREFIX_PATH="))
+                self.assertIn("/opt/rocm", prefix)
+                self.assertIn("_rocm_sdk_libraries_gfx103X_all", prefix)     # the card family's libraries, not another's
+                hipflags = next(d for d in configure if d.startswith("-DCMAKE_HIP_FLAGS="))
+                self.assertIn("--rocm-path=/opt/rocm", hipflags)
+                self.assertIn("--rocm-device-lib-path=/opt/rocm/amdgcn/bitcode", hipflags)
+                self.assertEqual(os.environ["ROCM_PATH"], "/opt/rocm")       # the build environment, as build_engine_hip sets it
+                self.assertEqual(os.environ["HIP_PATH"], "/opt/rocm")
+                self.assertEqual(os.environ["HIP_PLATFORM"], "amd")
+            self.assertTrue((eng / EXE).is_file())
+            self.assertTrue((eng / VEXE).is_file())                          # and the CPU reader beside it, as in the CUDA path
 
 
 if __name__ == "__main__":

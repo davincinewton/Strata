@@ -10259,7 +10259,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     out_dir.mkdir(parents=True, exist_ok=True)
     build_dir = src / f"build-{shape}"
     cmake, ninja = ensure_build_tools()                  # the venv's cmake and ninja (pip-installed when missing), as cmake_build finds them
-    cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja"]
+    cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja",
+               *forward_slash_defs([f"-DCMAKE_MAKE_PROGRAM={ninja}"])]   # the venv's ninja is not on PATH: cmake is told where it is, as cmake_build does
     if shape == shape_engine.HY4_SHAPE:
         cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
@@ -10277,7 +10278,25 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
         # (below); no second program (strata-q4-lite, the .strata builds' host) - the feed's component has that.
         cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
-            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+            # The HIP toolchain, set up as build_engine_hip sets it: the system's ROCm, else AMD's TheRock wheels
+            # installed into .venv (rocm_root fetches them), the compiler and the library folders given to cmake.
+            archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
+            if not (shutil.which("c++") or shutil.which("g++")):
+                fail("a C++ compiler is needed to compile the AMD engine",
+                     "Ubuntu/Debian: sudo apt install build-essential   Fedora: sudo dnf install gcc-c++")
+            root, dirs = rocm_root(archs)
+            libs = [str(Path(d).parent) for d in dirs[1:]]
+            bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
+                           root / "amdgcn" / "bitcode")
+            os.environ.update({"HIP_PLATFORM": "amd", "HIP_COMPILER": "clang", "HIP_RUNTIME": "rocclr", "ROCM_PATH": str(root),
+                               "HIP_PATH": str(root)})
+            os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
+            os.environ["PATH"] = os.pathsep.join([str(root / "bin"), str(rocm_clang(root).parent), os.environ.get("PATH", "")]).rstrip(os.pathsep)
+            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF",
+                        "-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs),
+                        f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
+                        "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
+                        f"-DCMAKE_HIP_FLAGS=-isystem {root}/include --rocm-path={root} --rocm-device-lib-path={bitcode}"]
         else:
             cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
         target = "strata"
