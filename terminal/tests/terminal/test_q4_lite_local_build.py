@@ -1,0 +1,186 @@
+"""Qwen4-35B-A3B's `--build` compiles the q4_lite engine locally instead of fetching the component.
+
+What these tests pin:
+  * shape_engine_step with `--build` builds the q4_lite shape locally (build_shape_engine is called with that shape,
+    nothing is fetched) and the local binary becomes the run config's exe;
+  * build_shape_engine configures CMake with -DSTRATA_GEOMETRY=q4_lite and the CUDA backend, builds the `strata`
+    target, and installs the binary + BUILD.json into engine-q4_lite/;
+  * the CPU image reader (strata-vision, tools/vision without CUDA) is built beside it and recorded in BUILD.json -
+    pictures are on by default for Qwen4 and the reader is the CPU one - and kept while the reader's source is
+    unchanged (a second run does not recompile it); a run whose pictures decision is off (--vision no, or the
+    question's n) compiles no reader;
+  * a shape without a local build (the default Flash-Next geometry) is not compiled by it.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+EXE = "strata.exe" if os.name == "nt" else "strata"
+VEXE = "strata-vision.exe" if os.name == "nt" else "strata-vision"
+
+
+class ShapeEngineStepBuildsQ4Lite(unittest.TestCase):
+    def test_with_build_the_q4_lite_engine_is_compiled_not_fetched(self):
+        import setup as strata_setup
+
+        with tempfile.TemporaryDirectory() as td:
+            eng_dir = Path(td) / "engine-q4_lite"
+            eng_dir.mkdir(parents=True)
+            (eng_dir / EXE).write_bytes(b"ELF")
+            (eng_dir / "BUILD.json").write_text(
+                json.dumps({"version": "local", "backend": "cuda", "source": "local", "shape": "q4_lite", "entrypoint": EXE}),
+                encoding="utf-8")
+            strata_setup.SHAPE_ENGINE.clear()
+            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
+            a = SimpleNamespace(build=True, yes=True)
+            with mock.patch.object(strata_setup, "CONTROL", False), \
+                 mock.patch.object(strata_setup, "build_shape_engine", return_value=eng_dir) as bmock, \
+                 mock.patch.object(strata_setup, "cuda_lib_dirs", return_value=[]):
+                _llama, eng, meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
+                self.assertTrue(bmock.called)
+                self.assertEqual(bmock.call_args[0][0], "q4_lite")                  # the shape, compiled here
+                self.assertTrue(bmock.call_args.kwargs["images"])                   # no pictures decision recorded: the default (on)
+                self.assertEqual(eng, eng_dir)
+                self.assertEqual(meta["source"], "local")
+                self.assertEqual(strata_setup.engine_exe(eng), str(eng_dir / EXE))  # the run config runs the local binary
+            strata_setup.SHAPE_ENGINE.clear()
+
+    def test_a_run_with_pictures_off_compiles_no_reader(self):
+        import setup as strata_setup
+
+        with tempfile.TemporaryDirectory() as td:
+            eng_dir = Path(td) / "engine-q4_lite"
+            eng_dir.mkdir(parents=True)
+            (eng_dir / EXE).write_bytes(b"ELF")
+            (eng_dir / "BUILD.json").write_text(
+                json.dumps({"version": "local", "backend": "cuda", "source": "local", "shape": "q4_lite", "entrypoint": EXE}),
+                encoding="utf-8")
+            strata_setup.SHAPE_ENGINE.clear()
+            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
+            a = SimpleNamespace(build=True, yes=True, _qwen4_images=False)          # install_qwen4's decision: pictures off
+            with mock.patch.object(strata_setup, "CONTROL", False), \
+                 mock.patch.object(strata_setup, "build_shape_engine", return_value=eng_dir) as bmock, \
+                 mock.patch.object(strata_setup, "cuda_lib_dirs", return_value=[]):
+                strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
+                self.assertFalse(bmock.call_args.kwargs["images"])                  # the run's decision reaches the build
+            strata_setup.SHAPE_ENGINE.clear()
+
+
+class BuildShapeEngineQ4Lite(unittest.TestCase):
+    """build_shape_engine("q4_lite", ...) with every external tool faked: the cmake commands are recorded, the
+    binaries they would produce are written where the code copies them from."""
+
+    def setUp(self):
+        import setup as strata_setup
+        self.setup = strata_setup
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        td = Path(self._tmp.name)
+        self.src = td / "engine"                       # the engine source tree
+        self.src.mkdir()
+        (self.src / "CMakeLists.txt").write_text("project(strata)")
+        self.home = td / "home"
+        self.root = td / "root"                        # the build tree: tools/vision's output goes under it
+        (self.root / "tools" / "vision").mkdir(parents=True)
+        self.run_calls: list[list[str]] = []
+        self.vision_calls: list[tuple] = []
+
+        def fake_run(cmd):
+            self.run_calls.append([str(x) for x in cmd])
+            if any(str(x) == "--build" for x in cmd):  # the engine compile: the binary appears where CMake leaves it
+                d = self.src / "build-q4_lite"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / EXE).write_bytes(b"ELF")
+
+        def fake_cmake_build(csrc, bdir, target, defs, vcvars, bat_name):
+            if target == "strata-vision":              # the CPU image reader's compile
+                self.vision_calls.append((Path(csrc), Path(bdir), target, list(defs)))
+                (Path(bdir) / "bin").mkdir(parents=True, exist_ok=True)
+                (Path(bdir) / "bin" / VEXE).write_bytes(b"ELF")
+
+        self.patches = [
+            mock.patch.object(strata_setup, "engine_src", return_value=self.src),
+            mock.patch.object(strata_setup, "home", return_value=self.home),
+            mock.patch.object(strata_setup, "ROOT", self.root),
+            mock.patch.object(strata_setup, "source_hash", return_value="fake-vsrc"),
+            mock.patch.object(strata_setup, "ensure_build_tools", return_value=("/venv/bin/cmake", "/venv/bin/ninja")),
+            mock.patch.object(strata_setup, "find_vcvars", return_value=None),
+            mock.patch.object(strata_setup, "shape_engine_cuda_defs",
+                              return_value=["-DCMAKE_CUDA_ARCHITECTURES=86", "-DCMAKE_CUDA_COMPILER=/fake/nvcc"]),
+            mock.patch.object(strata_setup, "run", side_effect=fake_run),
+            mock.patch.object(strata_setup, "cmake_build", side_effect=fake_cmake_build),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def build(self, images=True):
+        return self.setup.build_shape_engine("q4_lite", {"index": 0, "arch": 86}, hip=False, cuda_tk=13, yes=True, images=images)
+
+    def test_the_q4_lite_geometry_flag_and_the_strata_target(self):
+        eng = self.build()
+        self.assertEqual(eng, self.home / "engine-q4_lite")
+        self.assertTrue((eng / EXE).is_file())
+        meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["shape"], "q4_lite")
+        self.assertEqual(meta["source"], "local")
+        self.assertEqual(meta["entrypoint"], EXE)
+        configure, build = self.run_calls[0], self.run_calls[1]
+        self.assertEqual(configure[0], "/venv/bin/cmake")                   # the venv's cmake, as ensure_build_tools finds it
+        self.assertEqual(configure[configure.index("-G") + 1], "Ninja")
+        self.assertIn("-DSTRATA_GEOMETRY=q4_lite", configure)               # the geometry of Qwen4-35B-A3B
+        self.assertIn("-DSTRATA_ENABLE_CUDA=ON", configure)
+        self.assertIn("-DCMAKE_CUDA_ARCHITECTURES=86", configure)
+        self.assertEqual(build[build.index("--target") + 1], "strata")      # the main program, not a separate shape one
+
+    def test_the_cpu_image_reader_is_built_beside_the_engine(self):
+        eng = self.build()
+        self.assertTrue((eng / VEXE).is_file())                             # the reader the Qwen4 flow looks for
+        meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["vision"], "cpu")
+        self.assertEqual(meta["vision_src"], "fake-vsrc")
+        self.assertEqual(len(self.vision_calls), 1)
+        csrc, bdir, target, defs = self.vision_calls[0]
+        self.assertEqual((csrc, target), (self.root / "tools" / "vision", "strata-vision"))
+        self.assertEqual(bdir, self.root / "build-vision")
+        self.assertIn("-DSTRATA_VISION_CUDA=OFF", defs)                     # the CPU reader: no CUDA, no toolkit needed
+        self.assertIn("-DSTRATA_PORTABLE=OFF", defs)
+
+    def test_a_second_run_keeps_the_reader_of_the_same_source(self):
+        self.build()
+        self.assertEqual(len(self.vision_calls), 1)
+        eng = self.build()                                                  # the engine recompiles (cmake's own incremental);
+        self.assertTrue((eng / VEXE).is_file())                             # the reader of the same source is kept
+        self.assertEqual(len(self.vision_calls), 1)
+
+    def test_a_changed_reader_source_is_recompiled(self):
+        self.build()
+        self.setup.source_hash.return_value = "fake-vsrc-2"
+        self.build()
+        self.assertEqual(len(self.vision_calls), 2)
+
+    def test_pictures_off_compiles_no_reader(self):
+        eng = self.build(images=False)                          # the run's pictures decision was off (--vision no / the question's n)
+        self.assertTrue((eng / EXE).is_file())                  # the engine is still built
+        self.assertFalse((eng / VEXE).exists())
+        self.assertEqual(self.vision_calls, [])
+        meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+        self.assertNotIn("vision", meta)
+
+    def test_a_shape_without_a_local_build_is_not_compiled(self):
+        # flash_next is the default geometry of the main engine (engine_step / build_engine), not a shape engine
+        self.assertIsNone(self.setup.build_shape_engine("flash_next", {"index": 0, "arch": 86}, hip=False, cuda_tk=13, yes=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

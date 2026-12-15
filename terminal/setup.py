@@ -10243,11 +10243,13 @@ def shape_engine_cuda_defs(gpu: dict, toolkit, yes: bool) -> list:
                                *toolkit_root_defs(nvcc)])
 
 
-def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool = False) -> Path | None:
-    """Compile a shape engine (`hy4` -> `strata-hy4`, `inkling2` -> `strata-inkling`) locally from `engine/` when `--build` is passed (#6588).
-    Returns the installed engine directory containing the built executable + `BUILD.json`, or None if unsupported."""
+def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool = False, images: bool = True) -> Path | None:
+    """Compile a shape engine (`hy4` -> `strata-hy4`, `inkling2` -> `strata-inkling`, `q4_lite` -> `strata` at the q4_lite
+    geometry) locally from `engine/` when `--build` is passed (#6588).  `images`: the run's pictures decision - a local
+    q4_lite build also compiles the CPU image reader when it is on.  Returns the installed engine directory containing the
+    built executable + `BUILD.json`, or None if unsupported."""
     from strata_control import shape_engine
-    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
+    if shape not in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.Q4_LITE_SHAPE):
         return None
     src = engine_src()
     if not (src / "CMakeLists.txt").is_file():
@@ -10256,13 +10258,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     out_dir = home() / f"engine-{shape}"
     out_dir.mkdir(parents=True, exist_ok=True)
     build_dir = src / f"build-{shape}"
-    cmake = shutil.which("cmake")
-    if not cmake:
-        fail("cmake is required to compile with --build", "install cmake and ninja, or run without --build to download a prebuilt engine")
-    ninja = shutil.which("ninja")
-    cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
-    if ninja:
-        cfg_cmd += ["-G", "Ninja"]
+    cmake, ninja = ensure_build_tools()                  # the venv's cmake and ninja (pip-installed when missing), as cmake_build finds them
+    cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja"]
     if shape == shape_engine.HY4_SHAPE:
         cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
@@ -10274,6 +10271,16 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
         cfg_cmd += ["-DSTRATA_BUILD_LING32=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         cfg_cmd += ["-DLING32_CUDA=ON", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF"]       # NVIDIA only for now (P4 brings the other backends)
         target = "strata-ling32"
+    elif shape == shape_engine.Q4_LITE_SHAPE:
+        # Qwen4-35B-A3B: the Qwen Strata engine at the q4_lite geometry - the main `strata` program, not a separate one
+        # (strata_control/shape_engine.py Q4_LITE_SHAPE).  A local build carries the GGUF engine and the CPU image reader
+        # (below); no second program (strata-q4-lite, the .strata builds' host) - the feed's component has that.
+        cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_TESTS=OFF"]
+        if hip:
+            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+        else:
+            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+        target = "strata"
     else:
         cfg_cmd += ["-DSTRATA_BUILD_INKLING=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
         if hip:
@@ -10299,8 +10306,25 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     shutil.copy2(built, dst)
     if not WIN:
         dst.chmod(dst.stat().st_mode | 0o755)
+    prev = json.loads((out_dir / "BUILD.json").read_text(encoding="utf-8")) if (out_dir / "BUILD.json").exists() else {}
     meta = {"version": "local", "backend": "hip" if hip else ("metal" if sys.platform == "darwin" else "cuda"),
             "source": "local", "shape": shape, "entrypoint": exe_name}
+    if shape == shape_engine.Q4_LITE_SHAPE and images:
+        # The feed's strata-q4-lite component carries the CPU image reader (strata-vision) beside `strata`, and pictures are
+        # on by default for Qwen4: a local build gets the same reader - tools/vision without CUDA, a C++ compile that needs
+        # no toolkit - so images work on the CPU as they do with the component's engine.  Recorded in BUILD.json and kept
+        # while the reader's source is unchanged, as build_vision_cpu does for the HIP engine.  `images` is the run's
+        # pictures decision (install_qwen4's question or --vision): off, no reader is compiled and pictures stay off.
+        vsrc = source_hash(VISION_SOURCES)
+        meta.update({"vision": "cpu", "vision_src": vsrc})
+        if not ((out_dir / VEXE).exists() and prev.get("vision_src") == vsrc):
+            say("  Compiling the image encoder (for the CPU) ...")
+            cmake_build(ROOT / "tools" / "vision", ROOT / "build-vision", "strata-vision",
+                        ["-DSTRATA_VISION_CUDA=OFF", "-DSTRATA_PORTABLE=OFF"],
+                        find_vcvars() if WIN else None,
+                        "build-vision-cpu.bat" if WIN else "")
+            shutil.copy2(ROOT / "build-vision" / "bin" / VEXE, out_dir / VEXE)
+            ok(f"image encoder (CPU): {out_dir / VEXE}")
     (out_dir / "BUILD.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
     ok(f"built {target} locally: {dst}")
     return out_dir
@@ -10308,13 +10332,14 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
 
 def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py). That engine is a
-    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588)."""
+    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588), and for
+    Qwen4-35B-A3B the `strata` program at the q4_lite geometry plus the CPU image reader (Q4_LITE_SHAPE: the GGUF engine; no second program)."""
     shape = SHAPE_ENGINE["shape"]
     llama = llama_cpp_if_here()
     if getattr(a, "build", False) and not CONTROL:
         from strata_control import shape_engine
-        if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE):
-            eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False))
+        if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.Q4_LITE_SHAPE):
+            eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False), images=getattr(a, "_qwen4_images", True))
             if eng is not None:
                 exe_path = eng / shape_engine.exe_name(shape)
                 SHAPE_ENGINE["local_exe"] = str(exe_path)
@@ -13355,6 +13380,11 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         gpu = first[4]
     vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
     vision = qwen4_vision_wanted(a)
+    if getattr(a, "vision", None) is None and not a.yes:     # no word about pictures: asked, as the main flow asks it (the default stays on)
+        say()
+        say("  Images: the model can also read pictures (screenshots, photos, scanned pages). The picture file comes")
+        say("  with the model; the reader runs on the CPU, nothing is taken from the GPU.")
+        vision = ask("Do you want images?", ["y", "n"], "y", a.yes) == "y"
     mtp_mode = qwen4_mtp_mode(a)
     effort = qwen4_effort(a)
     ple_asked = qwen4_ple_choice(a)
@@ -13401,6 +13431,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
             vision = False
         if not qwen4_family.mtp_ready(model, backend):
             mtp_mode = "off"                                    # off, nothing said (owner rule: never block, no extra text)
+    a._qwen4_images = vision                                    # the run's pictures decision (the flag or the question above): a local q4_lite build reads it (shape_engine_step -> build_shape_engine)
     ctx = a.context or qwen4_family.DEFAULT_CONTEXT
     if not a.context and not a.yes:
         ctxs = qwen4_fit.contexts_for(model)                  # one maximum per source (qwen4_fit.contexts_for)
