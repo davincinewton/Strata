@@ -29,7 +29,8 @@ answers, no questions), --setup (install another model / change settings instead
 (EXPERIMENTAL, off by default),
 --models-dir DIR, --gguf-dir DIR (use GGUF files you already have), --build (compile instead of the ready-made
 engine), --check (only check this PC), --resident-budget-gib N (UD-Q4_K_XL's or UD-IQ4_XS's experts in RAM),
---kv-streaming on|off|auto.
+--kv-streaming on|off|auto, --moe-top-k N --moe-topk-norm-calibration none|token_alpha (the opt-in routed-expert
+override, #9554: written to the model's run config and kept from the next run on).
 
 Setup recommends, it never forces: the recommended answers are the defaults (--yes, or Enter), and a bigger choice
 than it recommends - a longer context, more GPUs, a bigger RAM budget, a size it thinks will not fit - is kept, with
@@ -8092,10 +8093,30 @@ def setup_flags() -> frozenset:
 _SETUP_FLAGS = None
 
 
+def moe_top_k_value(text) -> int:
+    """--moe-top-k's value: a whole number in the engine's 1..16 range (#9554; the engine also checks it against the
+    model's expert count, which only the model file knows)."""
+    try:
+        n = int(str(text))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"--moe-top-k wants a whole number 1-16, not {text!r}") from None
+    if not 1 <= n <= 16:
+        raise argparse.ArgumentTypeError(f"--moe-top-k wants a whole number 1-16, not {n}")
+    return n
+
+
 def explicit_args(a) -> list[str]:
-    """The engine options this run's command line sets that the person keeps from now on (user_args): --vram-reserve-mib."""
+    """The engine options this run's command line sets that the person keeps from now on (user_args): --vram-reserve-mib,
+    and the opt-in routed-expert override (#9554): --moe-top-k, --moe-topk-norm-calibration."""
     n = getattr(a, "vram_reserve_mib", None)
-    return ["--vram-reserve-mib", str(n)] if n is not None else []
+    out = ["--vram-reserve-mib", str(n)] if n is not None else []
+    k = getattr(a, "moe_top_k", None)
+    if k is not None:
+        out += ["--moe-top-k", str(k)]
+    cal = getattr(a, "moe_topk_norm_calibration", None)
+    if cal is not None:
+        out += ["--moe-topk-norm-calibration", cal]
+    return out
 
 
 def carry_user_args(old: dict, cfg: dict, explicit: list[str] | None = None) -> list[str]:
@@ -15135,6 +15156,14 @@ def main() -> int:
     ap.add_argument("--rollback-engine", action="store_true",
                     help="put back the engine an update replaced (kept in engine/.previous), and keep the current one there")
     ap.add_argument("--build", action="store_true", help="compile the engine instead of using the ready-made one")
+    ap.add_argument("--moe-top-k", type=moe_top_k_value, metavar="N", default=None,
+                    help="opt-in, experimental (#9554): decode routes with N (1-16) routed experts per token instead of the trained width; "
+                         "written to the model's run config and kept from the next run on. The engine runs the override without the MTP layer "
+                         "or a draft model; --spec is fine")
+    ap.add_argument("--moe-topk-norm-calibration", choices=("none", "token_alpha"), default=None,
+                    help="with --moe-top-k N: rescale the renormalised expert weights per token by mass(top-N)/mass(top-trained) "
+                         "(Watch Your Norms, arXiv:2612.13386), so the residual norm the MoE block adds stays what it was at training; "
+                         "token_alpha is the one that keeps quality, none is the stock weights")
     ap.add_argument("--source", choices=SOURCES, default=None,
                     help="where the model files come from, for this run (the Download source setting is the default): auto (Hugging Face; for the Qwen4 "
                          "files that ModelScope holds too, the faster of the two, measured at the start), huggingface, or modelscope (the same files, "
