@@ -162,15 +162,33 @@ class BuildShapeEngineQ4Lite(unittest.TestCase):
     def test_a_second_run_keeps_the_reader_of_the_same_source(self):
         self.build()
         self.assertEqual(len(self.vision_calls), 1)
-        eng = self.build()                                                  # the engine recompiles (cmake's own incremental);
-        self.assertTrue((eng / VEXE).is_file())                             # the reader of the same source is kept
-        self.assertEqual(len(self.vision_calls), 1)
+        runs = len(self.run_calls)
+        eng = self.build()                                                  # the engine is already this source:
+        self.assertTrue((eng / VEXE).is_file())                             # the reader of the same source is kept,
+        self.assertEqual(len(self.vision_calls), 1)                         # and nothing is compiled at all
+        self.assertEqual(len(self.run_calls), runs)
 
     def test_a_changed_reader_source_is_recompiled(self):
         self.build()
         self.setup.source_hash.return_value = "fake-vsrc-2"
         self.build()
         self.assertEqual(len(self.vision_calls), 2)
+
+    def test_a_source_version_bump_recompiles(self):
+        self.build()
+        with mock.patch.object(self.setup, "source_version", return_value="0.1.81"):
+            self.build()                                                    # the stamp's version is no longer this source's
+        self.assertEqual(len(self.run_calls), 4)                            # configure + build ran again
+
+    def test_the_stamp_records_the_version_the_source_and_the_cards(self):
+        import setup as strata_setup
+        eng = self.build()
+        meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+        self.assertEqual(meta["version"], strata_setup.source_version())    # the CMake project version, not "local"
+        self.assertEqual(meta["source"], "local")
+        self.assertEqual(meta["src"], "fake-vsrc")
+        self.assertEqual(meta["backend"], "cuda")
+        self.assertIn("archs", meta)
 
     def test_pictures_off_compiles_no_reader(self):
         eng = self.build(images=False)                          # the run's pictures decision was off (--vision no / the question's n)

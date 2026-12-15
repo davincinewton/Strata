@@ -10258,85 +10258,103 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     out_dir = home() / f"engine-{shape}"
     out_dir.mkdir(parents=True, exist_ok=True)
     build_dir = src / f"build-{shape}"
-    cmake, ninja = ensure_build_tools()                  # the venv's cmake and ninja (pip-installed when missing), as cmake_build finds them
-    cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja",
-               *forward_slash_defs([f"-DCMAKE_MAKE_PROGRAM={ninja}"])]   # the venv's ninja is not on PATH: cmake is told where it is, as cmake_build does
-    if shape == shape_engine.HY4_SHAPE:
-        cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
-        if hip:
-            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
-        else:
-            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
-        target = "strata-hy4"
-    elif shape == shape_engine.LING32_SHAPE:
-        cfg_cmd += ["-DSTRATA_BUILD_LING32=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
-        cfg_cmd += ["-DLING32_CUDA=ON", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF"]       # NVIDIA only for now (P4 brings the other backends)
-        target = "strata-ling32"
-    elif shape == shape_engine.Q4_LITE_SHAPE:
-        # Qwen4-35B-A3B: the Qwen Strata engine at the q4_lite geometry - the main `strata` program, not a separate one
-        # (strata_control/shape_engine.py Q4_LITE_SHAPE).  A local build carries the GGUF engine and the CPU image reader
-        # (below); no second program (strata-q4-lite, the .strata builds' host) - the feed's component has that.
-        cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_TESTS=OFF"]
-        if hip:
-            # The HIP toolchain, set up as build_engine_hip sets it: the system's ROCm, else AMD's TheRock wheels
-            # installed into .venv (rocm_root fetches them), the compiler and the library folders given to cmake.
-            archs = sorted(set(gpu.get("archs") or [gpu["arch"]]))
-            if not (shutil.which("c++") or shutil.which("g++")):
-                fail("a C++ compiler is needed to compile the AMD engine",
-                     "Ubuntu/Debian: sudo apt install build-essential   Fedora: sudo dnf install gcc-c++")
-            root, dirs = rocm_root(archs)
-            libs = [str(Path(d).parent) for d in dirs[1:]]
-            bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
-                           root / "amdgcn" / "bitcode")
-            os.environ.update({"HIP_PLATFORM": "amd", "HIP_COMPILER": "clang", "HIP_RUNTIME": "rocclr", "ROCM_PATH": str(root),
-                               "HIP_PATH": str(root)})
-            os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
-            os.environ["PATH"] = os.pathsep.join([str(root / "bin"), str(rocm_clang(root).parent), os.environ.get("PATH", "")]).rstrip(os.pathsep)
-            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF",
-                        "-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs),
-                        f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
-                        "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
-                        f"-DCMAKE_HIP_FLAGS=-isystem {root}/include --rocm-path={root} --rocm-device-lib-path={bitcode}"]
-        else:
-            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
-        target = "strata"
-    else:
-        cfg_cmd += ["-DSTRATA_BUILD_INKLING=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
-        if hip:
-            cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
-        elif sys.platform == "darwin":
-            cfg_cmd += ["-DSTRATA_ENABLE_METAL=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
-        else:
-            cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
-        target = "strata-inkling"
-    say(f"  compiling {target} locally (--build) in {build_dir} ...")
-    run(cfg_cmd)
-    run([cmake, "--build", str(build_dir), "--target", target, "--config", "Release"])
-    built = None
-    for cand in (build_dir / exe_name, build_dir / "Release" / exe_name,
-                 build_dir / "src" / "inkling2" / exe_name, build_dir / "src" / "inkling2" / "Release" / exe_name,
-                 build_dir / "src" / "ling32" / exe_name, build_dir / "src" / "ling32" / "Release" / exe_name):
-        if cand.is_file():
-            built = cand
-            break
-    if built is None:
-        fail(f"local build of {target} finished but {exe_name} was not found in {build_dir}")
-    dst = out_dir / exe_name
-    shutil.copy2(built, dst)
-    if not WIN:
-        dst.chmod(dst.stat().st_mode | 0o755)
+    # Skip the compile when the installed engine is already this source: the same stamp check as the main engine's
+    # (source hash, version, backend, the cards covered, a binary that is not of another version).  An older BUILD.json
+    # (no src/archs, or the version before the fork's cut) simply does not match: it is compiled once, with the stamp.
+    src_hash = source_hash(ENGINE_SOURCES)
+    ver = source_version()
+    backend_word = "hip" if hip else ("metal" if sys.platform == "darwin" else "cuda")
+    archs_now = sorted(set(gpu.get("archs") or [gpu["arch"]])) if hip \
+        else local_build_archs(list(gpu.get("archs") or [gpu["arch"]]), gpus())
     prev = json.loads((out_dir / "BUILD.json").read_text(encoding="utf-8")) if (out_dir / "BUILD.json").exists() else {}
-    meta = {"version": "local", "backend": "hip" if hip else ("metal" if sys.platform == "darwin" else "cuda"),
-            "source": "local", "shape": shape, "entrypoint": exe_name}
+    vsrc = source_hash(VISION_SOURCES)
+    reader_needed = shape == shape_engine.Q4_LITE_SHAPE and images and not ((out_dir / VEXE).exists() and prev.get("vision_src") == vsrc)
+    engine_ok = (prev.get("source") == "local" and prev.get("backend") == backend_word and (out_dir / exe_name).exists()
+                 and prev.get("version") == ver and prev.get("src") == src_hash and not stale_binary(out_dir / exe_name)
+                 and {str(a) for a in archs_now} <= set(arch_names(prev.get("archs"))))
+    if engine_ok and not reader_needed:
+        ok(f"engine already built for this PC ({ver}, source unchanged): nothing to compile")
+        return out_dir
+    target = ""
+    if not engine_ok:
+        cmake, ninja = ensure_build_tools()              # the venv's cmake and ninja (pip-installed when missing), as cmake_build finds them
+        cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja",
+                   *forward_slash_defs([f"-DCMAKE_MAKE_PROGRAM={ninja}"])]   # the venv's ninja is not on PATH: cmake is told where it is, as cmake_build does
+        if shape == shape_engine.HY4_SHAPE:
+            cfg_cmd += ["-DSTRATA_BUILD_HY4=ON", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
+            if hip:
+                cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+            else:
+                cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+            target = "strata-hy4"
+        elif shape == shape_engine.LING32_SHAPE:
+            cfg_cmd += ["-DSTRATA_BUILD_LING32=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_INKLING=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
+            cfg_cmd += ["-DLING32_CUDA=ON", "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF"]       # NVIDIA only for now (P4 brings the other backends)
+            target = "strata-ling32"
+        elif shape == shape_engine.Q4_LITE_SHAPE:
+            # Qwen4-35B-A3B: the Qwen Strata engine at the q4_lite geometry - the main `strata` program, not a separate one
+            # (strata_control/shape_engine.py Q4_LITE_SHAPE).  A local build carries the GGUF engine and the CPU image reader
+            # (below); no second program (strata-q4-lite, the .strata builds' host) - the feed's component has that.
+            cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_BUILD_TESTS=OFF"]
+            if hip:
+                # The HIP toolchain, set up as build_engine_hip sets it: the system's ROCm, else AMD's TheRock wheels
+                # installed into .venv (rocm_root fetches them), the compiler and the library folders given to cmake.
+                if not (shutil.which("c++") or shutil.which("g++")):
+                    fail("a C++ compiler is needed to compile the AMD engine",
+                         "Ubuntu/Debian: sudo apt install build-essential   Fedora: sudo dnf install gcc-c++")
+                root, dirs = rocm_root(archs_now)
+                libs = [str(Path(d).parent) for d in dirs[1:]]
+                bitcode = next((p for p in (root / "lib" / "llvm" / "amdgcn" / "bitcode", root / "amdgcn" / "bitcode") if p.is_dir()),
+                               root / "amdgcn" / "bitcode")
+                os.environ.update({"HIP_PLATFORM": "amd", "HIP_COMPILER": "clang", "HIP_RUNTIME": "rocclr", "ROCM_PATH": str(root),
+                                   "HIP_PATH": str(root)})
+                os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(dirs + [os.environ.get("LD_LIBRARY_PATH", "")]).rstrip(os.pathsep)
+                os.environ["PATH"] = os.pathsep.join([str(root / "bin"), str(rocm_clang(root).parent), os.environ.get("PATH", "")]).rstrip(os.pathsep)
+                cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF",
+                            "-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs_now),
+                            f"-DCMAKE_HIP_COMPILER={rocm_clang(root)}", f"-DCMAKE_HIP_COMPILER_ROCM_ROOT={root}",
+                            "-DCMAKE_PREFIX_PATH=" + ";".join([str(root), *libs]),
+                            f"-DCMAKE_HIP_FLAGS=-isystem {root}/include --rocm-path={root} --rocm-device-lib-path={bitcode}"]
+            else:
+                cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+            target = "strata"
+        else:
+            cfg_cmd += ["-DSTRATA_BUILD_INKLING=ON", "-DSTRATA_BUILD_HY4=OFF", "-DSTRATA_BUILD_TESTS=OFF"]
+            if hip:
+                cfg_cmd += ["-DSTRATA_ENABLE_HIP=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+            elif sys.platform == "darwin":
+                cfg_cmd += ["-DSTRATA_ENABLE_METAL=ON", "-DSTRATA_ENABLE_CUDA=OFF"]
+            else:
+                cfg_cmd += ["-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+            target = "strata-inkling"
+        say(f"  compiling {target} locally (--build) in {build_dir} ...")
+        run(cfg_cmd)
+        run([cmake, "--build", str(build_dir), "--target", target, "--config", "Release"])
+        built = None
+        for cand in (build_dir / exe_name, build_dir / "Release" / exe_name,
+                     build_dir / "src" / "inkling2" / exe_name, build_dir / "src" / "inkling2" / "Release" / exe_name,
+                     build_dir / "src" / "ling32" / exe_name, build_dir / "src" / "ling32" / "Release" / exe_name):
+            if cand.is_file():
+                built = cand
+                break
+        if built is None:
+            fail(f"local build of {target} finished but {exe_name} was not found in {build_dir}")
+        dst = out_dir / exe_name
+        shutil.copy2(built, dst)
+        if not WIN:
+            dst.chmod(dst.stat().st_mode | 0o755)
+    else:
+        dst = out_dir / exe_name                         # the engine is kept as it is; only the reader is (re)built below
+    meta = {"version": ver, "backend": backend_word, "source": "local", "shape": shape,
+            "entrypoint": exe_name, "src": src_hash, "archs": archs_now}
     if shape == shape_engine.Q4_LITE_SHAPE and images:
         # The feed's strata-q4-lite component carries the CPU image reader (strata-vision) beside `strata`, and pictures are
         # on by default for Qwen4: a local build gets the same reader - tools/vision without CUDA, a C++ compile that needs
         # no toolkit - so images work on the CPU as they do with the component's engine.  Recorded in BUILD.json and kept
         # while the reader's source is unchanged, as build_vision_cpu does for the HIP engine.  `images` is the run's
         # pictures decision (install_qwen4's question or --vision): off, no reader is compiled and pictures stay off.
-        vsrc = source_hash(VISION_SOURCES)
         meta.update({"vision": "cpu", "vision_src": vsrc})
-        if not ((out_dir / VEXE).exists() and prev.get("vision_src") == vsrc):
+        if reader_needed:
             say("  Compiling the image encoder (for the CPU) ...")
             cmake_build(ROOT / "tools" / "vision", ROOT / "build-vision", "strata-vision",
                         ["-DSTRATA_VISION_CUDA=OFF", "-DSTRATA_PORTABLE=OFF"],
@@ -10345,7 +10363,7 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
             shutil.copy2(ROOT / "build-vision" / "bin" / VEXE, out_dir / VEXE)
             ok(f"image encoder (CPU): {out_dir / VEXE}")
     (out_dir / "BUILD.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    ok(f"built {target} locally: {dst}")
+    ok(f"built {target} locally: {dst}" if target else f"engine kept, source unchanged: {dst}")
     return out_dir
 
 
