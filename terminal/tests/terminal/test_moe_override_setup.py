@@ -152,8 +152,21 @@ class MoeOverrideChoice(unittest.TestCase):
 class MtpAfterOverride(unittest.TestCase):
     def test_the_override_turns_mtp_off_and_drops_its_keys(self):
         a = types.SimpleNamespace(moe_top_k=16, mtp=None)
-        self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "off")
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8):
+            self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "off")
         self.assertEqual(a.mtp, "off")        # qwen4_off_cleaner takes the config's MTP keys with an --mtp off
+
+    def test_the_trained_width_keeps_mtp_on(self):
+        a = types.SimpleNamespace(moe_top_k=8, mtp=None)
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8):
+            self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "auto")   # the override is a no-op at 8
+        self.assertIsNone(a.mtp)
+
+    def test_a_width_the_geometry_does_not_declare_keeps_mtp_off(self):
+        a = types.SimpleNamespace(moe_top_k=8, mtp=None)
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=None):
+            self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "off")    # the safe pairing
+        self.assertEqual(a.mtp, "off")
 
     def test_without_the_override_mtp_is_untouched(self):
         a = types.SimpleNamespace(moe_top_k=None, mtp=None)
@@ -163,6 +176,14 @@ class MtpAfterOverride(unittest.TestCase):
     def test_an_explicit_mtp_off_stays_off(self):
         a = types.SimpleNamespace(moe_top_k=16, mtp="off")
         self.assertEqual(setup.qwen4_mtp_after_override(a, "off"), "off")
+
+
+class TrainedTopK(unittest.TestCase):
+    def test_the_geometry_header_says_the_trained_width(self):
+        self.assertEqual(setup.qwen4_trained_top_k("q4_lite"), 8)    # include/strata/core/geometries/q4_lite.hpp
+
+    def test_a_shape_without_a_header_says_nothing(self):
+        self.assertIsNone(setup.qwen4_trained_top_k("no_such_shape"))
 
 
 if __name__ == "__main__":

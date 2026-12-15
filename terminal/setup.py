@@ -11780,13 +11780,29 @@ def moe_override_choice(a):
     return k, cal
 
 
+def qwen4_trained_top_k(shape: str) -> int | None:
+    """The trained routed width of a shape's geometry: `g.n_expert_used` in
+    include/strata/core/geometries/<shape>.hpp - what the engine compiles for, the k_train the routed-expert
+    override is measured against.  None when the header is not there or does not say it (a packaged Terminal
+    without the source): the caller then keeps the safe pairing, MTP off with the override."""
+    try:
+        text = (engine_src() / "include" / "strata" / "core" / "geometries" / f"{shape}.hpp").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    m = re.search(r"n_expert_used\s*=\s*(\d+)", text)
+    return int(m.group(1)) if m else None
+
+
 def qwen4_mtp_after_override(a, mtp_mode: str) -> str:
     """The routed-expert override runs without the MTP layer: the engine assumes the trained width and refuses the
-    combination at a start ("drop --mtp / --draft").  With the override on, MTP is off for this run - the config's MTP
-    keys go with it, as an explicit --mtp off takes them (qwen4_off_cleaner).  A width equal to the trained one would
-    allow MTP back, but only the engine can tell that; off is the pairing that starts, and --spec stays (the override
-    allows it)."""
+    combination at a start ("drop --mtp / --draft").  With the override on at a width other than the trained one,
+    MTP is off for this run - the config's MTP keys go with it, as an explicit --mtp off takes them
+    (qwen4_off_cleaner).  At the trained width the override is a no-op (the engine skips it whole) and MTP stays.
+    A width the geometry does not declare keeps the safe pairing, off."""
     if a.moe_top_k and mtp_mode != "off":
+        trained = qwen4_trained_top_k(qwen4_family.SHAPE)
+        if trained is not None and a.moe_top_k == trained:
+            return mtp_mode
         a.mtp = "off"
         return "off"
     return mtp_mode
@@ -15271,7 +15287,8 @@ def main() -> int:
     ap.add_argument("--moe-top-k", type=moe_top_k_value, metavar="N", default=None,
                     help="opt-in, experimental (#9554): decode routes with N (1-16) routed experts per token instead of the trained width; "
                          "setup asks for it when it is not given, and the answer is written to the model's run config and kept from the next "
-                         "run on. The engine runs the override without the MTP layer or a draft model; --spec is fine")
+                         "run on. A width other than the trained one: the engine runs the override without the MTP layer or a draft model, "
+                         "and setup turns MTP off for the model; at the trained width the override is a no-op and MTP stays. --spec is fine")
     ap.add_argument("--moe-topk-norm-calibration", choices=("none", "token_alpha"), default=None,
                     help="with --moe-top-k N: rescale the renormalised expert weights per token by mass(top-N)/mass(top-trained) "
                          "(Watch Your Norms, arXiv:2612.13386), so the residual norm the MoE block adds stays what it was at training; "
