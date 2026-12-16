@@ -4514,6 +4514,7 @@ void usage() {
 #endif
     std::fprintf(stderr,
                  "usage: strata-poly --model FILE.gguf (--serve | --tokens ID,ID,... [--max-new N])\n"
+                 "  --version              print the engine's version and exit\n"
                  "  --shard PATH           further GGUF file of the model, repeatable: a renamed or\n"
                  "                         metadata-stripped split the loader cannot derive from the\n"
                  "                         split metadata (each named file is opened as a shard)\n"
@@ -4965,6 +4966,14 @@ static bool poly_load_control_vectors(const Options& o, std::string& err) {
 
 
 int main(int argc, char** argv) {
+    // `strata-poly --version` / `-V`: the version and nothing else, before any GPU is touched (as `strata --version`).
+    // The setup's --build stamp reads it to tell a binary of another version from the source tree's.
+    for (int i = 1; i < argc && i < 3; ++i) {
+        if (std::strcmp(argv[i], "--version") == 0 || std::strcmp(argv[i], "-V") == 0) {
+            std::printf("strata-poly %s\n", STRATA_VERSION);
+            return 0;
+        }
+    }
     std::set_terminate(on_terminate);
     no_power_throttling();
 #if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)

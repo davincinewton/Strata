@@ -15,6 +15,15 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "15.0" CACHE STRING "the oldest macOS the binari
 project(strata_metal LANGUAGES C CXX OBJCXX)
 include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/strata_geometry.cmake)   # -DSTRATA_GEOMETRY=<name> (default flash_next, no flag added)
 
+# The engine version is the main project's (../CMakeLists.txt), as sycl/ takes it: the fork's cut moves in one place.
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/../CMakeLists.txt _strata_proj REGEX "^project\\(strata VERSION [0-9.]+")
+string(REGEX MATCH "VERSION ([0-9.]+)" _m "${_strata_proj}")
+if(_m)
+  set(STRATA_CORE_VERSION ${CMAKE_MATCH_1})
+else()
+  set(STRATA_CORE_VERSION 0.1.67)
+endif()
+
 if(NOT APPLE)
   message(FATAL_ERROR "metal/ builds on macOS only")
 endif()
@@ -232,7 +241,7 @@ file(GLOB STRATA_METAL_ENGINE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_D
 
 add_library(strata_metal_host STATIC ${STRATA_METAL_HOST_SOURCES})
 target_include_directories(strata_metal_host PUBLIC ${STRATA_ROOT}/include ${S}/core ${STRATA_ROOT}/third_party/ggml)
-target_compile_definitions(strata_metal_host PUBLIC STRATA_NATIVE_EXPERTS=1 STRATA_HAVE_DFLASH2=1 STRATA_VERSION="0.1.66-metal")
+target_compile_definitions(strata_metal_host PUBLIC STRATA_NATIVE_EXPERTS=1 STRATA_HAVE_DFLASH2=1 STRATA_VERSION="${STRATA_CORE_VERSION}-metal")
 target_compile_options(strata_metal_host PRIVATE -Wno-unused-parameter -Wno-deprecated-declarations)
 target_link_libraries(strata_metal_host PUBLIC strata_gpu_metal)
 if(TARGET ggml-base)   # the ggml-cpu pool (STRATA_OWN_CPU_QUANT=OFF) or a test build: ggml's headers and libraries, as before
@@ -293,7 +302,7 @@ if(STRATA_METAL_POLY)
     ${S}/spec/suffix_drafter.cpp)
   # the CPU experts' rows and the tensor types read on the host are the Strata quant layer's: no ggml
   target_link_libraries(strata-poly PRIVATE strata_poly_metal_kernels strata_quant)
-  target_compile_definitions(strata-poly PRIVATE STRATA_VERSION="0.1.63-metal-poly" STRATA_POLY_HAVE_DISK_STORE=1)
+  target_compile_definitions(strata-poly PRIVATE STRATA_VERSION="${STRATA_CORE_VERSION}-metal-poly" STRATA_POLY_HAVE_DISK_STORE=1)
   if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     target_sources(strata-poly PRIVATE ${S}/poly/cpu_experts_sme.cpp)
     target_compile_definitions(strata-poly PRIVATE ACCELERATE_NEW_LAPACK STRATA_HAS_METAL_SME=1)
