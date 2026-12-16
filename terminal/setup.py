@@ -13502,7 +13502,16 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     ok(f"context: {ctx} tokens")
     kv = a.kv if str(a.kv or "").lower() in ("fp16", "q8_0", "q4_0", "nvfp4") else "q8_0"
     ok(f"KV cache: {kv}")
+    # M3: the opt-in routed-expert override (#9554).  moe_override_choice asks (or reads --moe-top-k / --moe-topk-norm-
+    # calibration); with an override the owner chooses whether the embedded MTP runs at that width too — poly allows it
+    # (the session width carries to the drafter), unlike the Strata engine, which refuses the pair.
+    moe_k, moe_cal = moe_override_choice(a)
     mtp_off = str(getattr(a, "mtp", "") or "").lower() == "off"
+    if moe_k is not None:
+        say()
+        say("  The routed-expert override changes how many experts each token uses. The embedded MTP (the draft layer)")
+        say("  can run at that width too, or stay off.")
+        mtp_off = ask("Run the MTP draft layer with the override?", ["y", "n"], "y", a.yes) != "y"
     ok(f"draft layer: embedded MTP ({'off' if mtp_off else 'on'})")
     tag = run_tag(a, family, fam, model)
     # M3: a poly install names its config, start script, pack and log with a "-poly" suffix, so it sits beside
@@ -13543,6 +13552,10 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         ok("strata-poly engine: component strata-poly (installed with this setup)")
     args = ["--model", str(shard1), "--max-context", str(ctx), "--kv", kv, "--kv-resident", "32768",
             "--expert-profile", str(profile), "--conversation-cache-mib", "auto"]
+    if moe_k is not None:   # the override goes into args directly: server-poly.py passes the config's args verbatim
+        args += ["--moe-top-k", str(moe_k)]
+        if moe_cal:
+            args += ["--moe-topk-norm-calibration", moe_cal]
     if mtp_off:
         args.append("--no-draft")
     cfg = {"exe": "component:strata-poly", "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir),
