@@ -4773,6 +4773,12 @@ void usage() {
                  "                         low VRAM may alter strict JSON/tool formatting; STRATA_DEFER_RANK=N overrides)\n"
                  "  --route-top N          a token's experts from place N+1 on are left out, in VRAM or not, where\n"
                  "                         the host routes (default 0 = none is)\n"
+                 "  --moe-top-k r          opt-in (#9554): route with r (1..32) experts per token instead of the model's\n"
+                 "                         trained width; the embedded MTP, if on, routes at r too. Answers and speed\n"
+                 "                         differ by design (default: the trained width)\n"
+                 "  --moe-topk-norm-calibration none|token_alpha\n"
+                 "                         per-token mass rescale of the renormalised weights for --moe-top-k (Watch\n"
+                 "                         Your Norms Eq. 4, arXiv:2612.13386; default none)\n"
                  "  --attn-requant TYPE    Inkling 2: its attention's matrices quantized again to TYPE (q5_k, q6_k,\n"
                  "                         q5_0, q4_0 or iq4_nl) at load: fewer bytes a token, and the answers move\n"
                  "                         a little (default: the file's types; setup gives an 8 GB card q5_k); off\n"
@@ -5283,6 +5289,15 @@ int main(int argc, char** argv) {
             o.defer_rank = (v == "off" || v == "none") ? -1 : std::atoi(v.c_str());
         }
         else if (a == "--route-top") o.route_top = std::atoi(val());
+        else if (a == "--moe-top-k") o.moe_top_k = std::atoi(val());
+        else if (a == "--moe-topk-norm-calibration") {
+            std::string v = val();
+            if (v != "none" && v != "token_alpha") {
+                std::fprintf(stderr, "strata-poly: --moe-topk-norm-calibration must be none or token_alpha\n");
+                std::exit(2);
+            }
+            o.moe_norm_cal = v;
+        }
         else if (a == "--attn-requant") {
             // off / none: the file's types, so a flag appended to a run config can undo setup's q5_k
             std::string t = val(), low = t;

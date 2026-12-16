@@ -241,6 +241,11 @@ struct Options {
                                   ///< which can affect strict JSON/tool formatting at low VRAM; last MoE step never defers)
     int route_top = 0;            ///< a token's routed experts from this place on (the router's first choice is 0) are
                                   ///< left out, in VRAM or not, where the host routes (--route-top); 0: none is
+    int moe_top_k = 0;            ///< opt-in test-time routed-expert override (--moe-top-k, #9554): route with this
+                                  ///< many experts per token instead of the model's trained expert_used_count; 0: off
+    std::string moe_norm_cal;     ///< --moe-topk-norm-calibration none|token_alpha: with moe_top_k != the trained
+                                  ///< width, rescale the renormalised weights by mass(top-r)/mass(top-k_train)
+                                  ///< ("Watch Your Norms" Eq. 4, arXiv:2612.13386); empty/none: stock weights
     float skip_weight = 0;        ///< in place of tail_skip: a routed expert outside VRAM whose router weight is under
                                   ///< this share of its token's experts' weight, for every token of the call, is left
                                   ///< out (--skip-weight); 0: tail_skip decides
@@ -1091,6 +1096,10 @@ protected:
     bool consensus_routing_active(int il, int n) const noexcept;
     /// Two-pass host batch-consensus routing matching GPU route_rows_consensus().
     void route_consensus(const Layer& L, const float* scores_base, int m, int* ids_of, float* w_of, int stride);
+    /// token_alpha (#9554): mass(top-n_used_)/mass(top-k_train_) for the renormalised-weight rescale when
+    /// --moe-topk-norm-calibration token_alpha is on and --moe-top-k moved the width; 1.0 otherwise.  `ids` is the
+    /// token's experts already sorted descending by `scores`, so ids[0..k_train_-1] are the trained width's top-k.
+    float moe_calib_alpha(const float* scores, const int* ids, float mx) const;
     /// Unified host routing helper for moe() and moe_defer(): reuses GPU step_ids_ when present, else runs two-pass
     /// consensus routing when active, else rank-gated/flat route_cached() or unbiased route().
     void route_host_batch(const Layer& L, int il, int at, int m, bool allow_spread, int* ids_of, float* w_of,
@@ -1944,6 +1953,8 @@ protected:
     int n_embd_ = 0, n_layer_ = 0, n_vocab_ = 0;
     int n_ff_ = 0;            ///< a dense FFN's width, in the architectures that have one
     int n_expert_ = 0, n_used_ = 0, n_ff_exp_ = 0, n_ff_shexp_ = 0, n_moe_ = 0;
+    int k_train_ = 0;          ///< the model's trained routed width (expert_used_count), kept when --moe-top-k (#9554)
+                               ///< moves n_used_; the reference the token_alpha calibration rescales against
     int rows_ = 1;            ///< tokens the scratch is sized for
     int read_rows_ = 1;       ///< the most tokens read() takes
     // read()'s calls between two layers: r_ holds two calls' rows, and with more calls than that the others'

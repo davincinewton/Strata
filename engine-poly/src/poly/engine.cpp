@@ -4350,6 +4350,29 @@ void Engine::load_shape() {
     };
     need(n_layer_ > 0 && n_embd_ > 0 && n_embd_ % 32 == 0 && n_vocab_ > 0, "bad block_count or embedding_length");
     need(n_used_ >= 1 && n_used_ <= kMaxUsed && n_used_ <= n_expert_, "bad expert_used_count");
+    // ---- opt-in test-time routed-expert override (--moe-top-k, #9554).  k_train_ is the trained width; --moe-top-k r
+    // routes with r experts per token instead.  Set here, before any buffer is sized by n_used_ and before the session
+    // is built, so the decode, the embedded MTP and verify all carry r.  Default off: n_used_ stays the trained width.
+    k_train_ = n_used_;
+    if (opt_.moe_top_k > 0) {
+        if (opt_.moe_top_k > kMaxUsed || opt_.moe_top_k > n_expert_)
+            throw std::runtime_error("--moe-top-k is outside 1.." + std::to_string(kMaxUsed) +
+                                     " (and <= the model's " + std::to_string(n_expert_) + " experts)");
+        if (opt_.route_top > 0 || opt_.gpu_route_top > 0)
+            throw std::runtime_error("--moe-top-k cannot be combined with --route-top / --gpu-route-top: both set the "
+                                     "routed width");
+        if (opt_.moe_top_k != k_train_) {
+            n_used_ = opt_.moe_top_k;
+            std::fprintf(stderr, "strata-poly: opt-in MoE routed-expert override: k=%d instead of the trained %d "
+                                 "(norm calibration: %s; the embedded MTP, if on, routes at k too; NOT the default: "
+                                 "answers and speed differ by design)\n",
+                         n_used_, k_train_, opt_.moe_norm_cal.empty() ? "none" : opt_.moe_norm_cal.c_str());
+            if (opt_.moe_norm_cal != "token_alpha")
+                std::fprintf(stderr, "strata-poly: WARNING: without token_alpha the renormalised weights shift the "
+                                     "residual norm the MoE block adds (Watch Your Norms, arXiv:2612.13386): quality "
+                                     "may drop\n");
+        }
+    }
 
     // a block from another file must be this model's: a pruned model's has fewer experts to choose among
     if (block_ && block_ != gg_.get()) {
@@ -11918,6 +11941,17 @@ void Engine::pool_queue_reads(const Layer& L) {
 // experts; the weights are the router's own, a softmax of the scores it gave the chosen ones.  When
 // Options::cache_bias_from_rank > 0 (opt-in), Top-K [0..K-1] are picked strictly unbiased, tail slots [K..n_used-1]
 // are picked with VRAM bias and re-sorted descending by unbiased score (ties: lower expert index).
+// token_alpha (#9554): the renormalised-weight rescale for a --moe-top-k override.  ids is sorted descending, so
+// ids[0..k_train_-1] are the trained width's top-k; alpha = mass(top-n_used_)/mass(top-k_train_).  1.0 unless the
+// override is on with token_alpha (then the callers multiply the renormalised weights by it).
+float Engine::moe_calib_alpha(const float* scores, const int* ids, float mx) const {
+    if (opt_.moe_norm_cal != "token_alpha" || k_train_ <= 0 || n_used_ == k_train_ || k_train_ > n_used_) return 1.0f;
+    float sum_kt = 0.f, sum_r = 0.f;
+    for (int k = 0; k < k_train_; ++k) sum_kt += std::exp(scores[ids[k]] - mx);
+    for (int k = 0; k < n_used_; ++k) sum_r += std::exp(scores[ids[k]] - mx);
+    return sum_kt > 0.f ? sum_r / sum_kt : 1.0f;
+}
+
 void Engine::route_cached(const Layer& L, int il, const float* scores, int32_t token, int* ids, float* w, float* tmp) {
     if (opt_.cache_bias_from_rank <= 0) {
         for (int e = 0; e < n_expert_; ++e) bias_rl_[(size_t) e] = scores[e] + (L.slot[(size_t) e] ? opt_.cache_bias : 0.f);
@@ -11926,6 +11960,8 @@ void Engine::route_cached(const Layer& L, int il, const float* scores, int32_t t
         for (int k = 1; k < n_used_; ++k) mx = std::max(mx, scores[ids[k]]);
         for (int k = 0; k < n_used_; ++k) sum += w[k] = std::exp(scores[ids[k]] - mx);
         for (int k = 0; k < n_used_; ++k) w[k] /= sum;
+        const float calib = moe_calib_alpha(scores, ids, mx);   // #9554 token_alpha; 1.0 unless the override is on
+        if (calib != 1.0f) for (int k = 0; k < n_used_; ++k) w[k] *= calib;
         return;
     }
     const int k0 = std::min(opt_.cache_bias_from_rank, n_used_);
@@ -11957,6 +11993,8 @@ void Engine::route_cached(const Layer& L, int il, const float* scores, int32_t t
     for (int k = 0; k < n_used_; ++k) sum += w[k] = std::exp(scores[ids[k]] - mx);
     const float denom = std::max(sum, 6.103515625e-5f);
     for (int k = 0; k < n_used_; ++k) w[k] /= denom;
+    const float calib = moe_calib_alpha(scores, ids, mx);   // #9554 token_alpha; 1.0 unless the override is on
+    if (calib != 1.0f) for (int k = 0; k < n_used_; ++k) w[k] *= calib;
 }
 
 bool Engine::consensus_routing_active(int il, int n) const noexcept {
@@ -12021,6 +12059,8 @@ void Engine::route_consensus(const Layer& L, const float* scores_base, int m, in
         for (int k = 0; k < n_used_; ++k) sum += w[k] = std::exp(scores[ids[k]] - mx);
         const float denom = std::max(sum, 6.103515625e-5f);
         for (int k = 0; k < n_used_; ++k) w[k] /= denom;
+        const float calib = moe_calib_alpha(scores, ids, mx);   // #9554 token_alpha; 1.0 unless the override is on
+        if (calib != 1.0f) for (int k = 0; k < n_used_; ++k) w[k] *= calib;
     }
 }
 
@@ -14183,6 +14223,8 @@ void Engine::route_prefill_cached(const Layer& L, int il, const float* scores, i
     for (int k = 0; k < n_used_; ++k) sum += w[k] = std::exp(scores[ids[k]] - mx);
     const float denom = std::max(sum, 6.103515625e-5f);
     for (int k = 0; k < n_used_; ++k) w[k] /= denom;
+    const float calib = moe_calib_alpha(scores, ids, mx);   // #9554 token_alpha; 1.0 unless the override is on
+    if (calib != 1.0f) for (int k = 0; k < n_used_; ++k) w[k] *= calib;
 }
 
 float Engine::effective_prefill_skip_weight(bool pbias) const noexcept {
