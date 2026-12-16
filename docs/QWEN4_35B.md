@@ -4,6 +4,10 @@ Qwen4-35B-A3B is the first public model on the `qwen4exp` architecture at the `q
 shape (`-DSTRATA_GEOMETRY=q4_lite`); the published GGUF needs three conversions first.  This page is the recipe that
 ran on 3x V100-PCIE-16GB (GPUs 1-3, 48 GiB total), CUDA 12.6, engine 0.1.73.
 
+It is also the model with a **second engine choice**: a small card can run it on the bundled `strata-poly` engine,
+which reads the GGUF directly and fits a long context + MTP on 8 GiB.  Setup offers the choice; the rule and the
+measurements are in [section 16](#16-the-strata-poly-engine-option-a-second-engine-for-small-cards).
+
 ## 1. Build
 
 ```sh
@@ -446,5 +450,62 @@ The Compact, Balanced and Ultra builds (strata-q4-lite, HIP, engine 0.1.76 or ne
 | RX 7800 / 7700 / 7600 (gfx1101 / gfx1102), RX 6000, RX 9000, NVIDIA, Apple, Intel, a PC with a mixed set of Radeons | nothing |
 
 EXACT gives the same greedy answers and golden top-1 / KL inside the band as the engine without it. Measured on the Strix Halo against the released 0.1.75.1 engine (Compact, Balanced, Ultra, 3 interleaved pairs): decode +15 to +16 %, MTP (`--spec 2`) +19 to +21 %, prompt +9 to +11 %, answers and logits byte-identical, 11 GB less RAM at the start. `--spec 4` to `8` is new with the switch and its MTP output is not guaranteed identical to plain decode. The FAST form (lossy parts: prompt x2) stays an opt-in: `STRATA_HALO_Q4=1` without `STRATA_HALO_Q4_EXACT`.
+
+## 16. The strata-poly engine option (a second engine for small cards)
+
+Qwen4-35B-A3B runs on two engines. The default is this repo's own `q4_lite` engine (the recipe above, component
+`strata-q4-lite`). Beside it Strata bundles the **strata-poly** engine — a vendored build of the PolyStrata engine
+(commit `88dcc0ab1`, engine 0.1.66, kept in `engine-poly/` as a modifiable local fork). It reads the Unsloth/ISTA
+GGUF **directly** — no trunk-view split, no `iq_pack`, no extra disk — and keeps its prefill staging in a fixed
+window, so a long context with MTP fits a small card where the `q4_lite` staging pool (which scales with the
+context) does not.
+
+Setup asks which engine runs the model, and saves the answer in the run config (`qwen4_engine`). The card decides
+first (`strata_control/qwen4_family.py`, `qwen4_engine_choice`):
+
+| The card | Engine |
+| --- | --- |
+| Non-AMD under 12 GiB (`QWEN4_POLY_MIN_VRAM_GB`) | **poly** — chosen, no question |
+| AMD | **strata** — poly's picture reader is a CUDA program (no AMD vision); under 12 GiB the context menu stops at the trained 256K |
+| Non-AMD, 12 GiB and up | asked; **strata** is the default |
+
+`STRATA_Q4LITE_ENGINE=poly|strata` (or the run config's `qwen4_engine`) overrides the card rule.
+
+### Why you might choose each
+
+| | strata `q4_lite` (default) | strata-poly |
+| --- | --- | --- |
+| Ships with every Strata release | yes | bundled alongside (a local fork of PolyStrata) |
+| Model files | `.strata` tiers and GGUF; GGUF converted at install (~27 GB extra disk) | Unsloth/ISTA GGUF read directly, no conversion |
+| 1M context + MTP on 8 GiB | does not fit (the prefill staging pool is context-scaled, ~1.1 GiB at 1M) | fits (fixed staging window, streamed KV/experts, MTP experts tiered) |
+| Multi-GPU, layer split, vision, the full serve/app stack | mature | vision on CUDA; the rest is the vendored engine's |
+| Engine foundation | this repo's, 0.1.80+ | PolyStrata's, 0.1.66 (an older shared foundation) |
+| Backends | CUDA, HIP, Metal, SYCL | CUDA is the tested backend; HIP builds clean, Metal supported, SYCL experimental |
+
+### What a poly install does differently
+
+`install_qwen4_poly` (setup.py) downloads the two GGUF shards and the picture reader only — no `iq_pack` — and
+extracts the tokenizer. Its run config names the component (`exe: component:strata-poly`,
+`qwen4_engine: "poly"`), and its files carry a `-poly` suffix (config, start script, pack, log), so a poly install
+sits beside a `q4_lite` install of the same model instead of replacing it; the model files are shared.
+
+The start goes through `terminal/serve/server-poly.py`, which reuses `serve/server.py` and adapts the two things
+strata-poly needs: the run config's arguments verbatim (strata-poly refuses the flags the `q4_lite` start appends),
+and the `image_pad` key its `GENI` line requires. `strata launch`, `strata serve` and the runtime all route a
+`qwen4_engine: "poly"` config there; every other model keeps the stock start.
+
+### Measured
+
+> **Measured on:** RTX 3070 8 GiB (sm_86), Linux, CUDA 13, 91 GiB RAM; strata-poly 0.1.66; UD-Q4_K_XL;
+> `--max-context 1048576 --kv q8_0 --kv-resident 32768`, embedded MTP, vision on.
+
+The 8 GiB card that cannot run `q4_lite` at 1M with MTP: loaded in 36.4 s, 1483 of 10496 routed experts in VRAM
+(2.8 GiB), 25 CPU threads, MTP window 8, **37.55 tok/s**.
+
+> **Measured on:** RTX 3070 8 GiB (sm_86), Linux, CUDA 13, 91 GiB RAM; strata-poly 0.1.66; UD-Q5_K_XL; 128K context,
+> `--kv q8_0`, MTP on, served through `server-poly.py` (OpenAI API, thinking off).
+
+Text decode 47–59 tok/s; the embedded MTP accepted 10 of 11 and 20 of 21 drafts on the probes; expert cache 22–27%
+hit; the CPU picture reader answered a red-rectangle / blue-oval test image; 7547 MiB of the card's 8192 MiB used.
 
 Turning it off: put `STRATA_HALO_Q4=0` (Strix Halo) or `STRATA_RDNA23=0` (RX 7900) in the run config's `env` section or in the environment of the Control. A value of your own for either name of a pair, whatever it is, is kept and the Control adds nothing to that pair. The GGUF builds (Unsloth UD, GSQ-RCO) get no default.
