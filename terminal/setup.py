@@ -10377,6 +10377,163 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     return out_dir
 
 
+def poly_src() -> Path:
+    """The vendored strata-poly engine's sources: ../engine-poly in a source checkout (the engine/ sibling), else
+    ROOT/engine-poly.  A function, like engine_src(): ROOT is the one thing a caller can point elsewhere."""
+    if (ROOT.parent / "engine-poly" / "CMakeLists.txt").is_file():
+        return ROOT.parent / "engine-poly"
+    return ROOT / "engine-poly"
+
+
+POLY_SOURCES = ("CMakeLists.txt", "cmake", "src", "include")   # what a strata-poly build compiles: a release build links no ggml (engine-poly/CMakeLists.txt), so third_party stays out
+
+
+def poly_source_version() -> str:
+    """The strata-poly version the vendored source builds (engine-poly/CMakeLists.txt's project version).  "0" when
+    there is none to read, as source_version is for the Strata engine."""
+    try:
+        m = re.search(r"project\(strata VERSION ([\d.]+)", (poly_src() / "CMakeLists.txt").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return "0"
+    return m.group(1) if m else "0"
+
+
+def poly_source_hash() -> str:
+    """A fingerprint of the vendored strata-poly sources a build compiles, as source_hash is the Strata engine's:
+    the component's BUILD.json stamp carries it, so a changed tree (a git pull, an edit) compiles the engine again."""
+    top = poly_src()
+    h = hashlib.sha256(b"strata-poly")
+    for part in POLY_SOURCES:
+        base = top / part
+        for f in [base] if base.is_file() else sorted(x for x in base.rglob("*") if x.is_file()):
+            h.update(f.relative_to(top).as_posix().encode() + b"\0" + f.read_bytes().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:16]
+
+
+def poly_binary_version(exe) -> str | None:
+    """The version compiled into a strata-poly binary (the `engine=X.Y.Z` its INFO line carries, what --version
+    prints), read from the file without running it.  None: unreadable, or a binary without it."""
+    try:
+        m = re.search(rb"engine=(\d+\.\d+\.\d+(?:\.\d+)?)", Path(exe).read_bytes())
+    except OSError:
+        return None
+    return m.group(1).decode() if m else None
+
+
+def build_poly_engine(gpu: dict, hip: bool, cuda_tk=None, yes: bool = False, images: bool = True) -> Path | None:
+    """Compile the vendored strata-poly engine (engine-poly/) and install it as the component strata-poly: with
+    `--build` the source build is the first priority when poly is the chosen Qwen4 engine, because the fork's
+    changes live only in this tree - unless the installed component is already this exact source, the stamp check
+    build_shape_engine does for the shape engines (version, source hash, backend, the cards covered, a binary that
+    is not of another version).  The build lands beside the fetched components
+    (<components>/shapes/poly/engine/<version>-<platform>-cuda-cuda<toolkit>/) with a manifest of every file's
+    SHA-256 and the stamp in BUILD.json, so `component:strata-poly` resolves to it (the newest version wins) and a
+    start hashes it like any component.  Returns the component folder; None when there is no local build to make
+    (an AMD or Mac card: CUDA is the backend strata-poly is built and tested on, and the installed component
+    stays)."""
+    from strata_control import engine_component as EC, shape_engine
+    if hip or sys.platform == "darwin":
+        warn("strata-poly is compiled from source on CUDA cards only: the installed component is kept")
+        return None
+    src = poly_src()
+    if not (src / "CMakeLists.txt").is_file():
+        fail(f"cannot compile strata-poly locally: engine-poly source not found at {src}")
+    ver = poly_source_version()
+    if ver == "0":
+        fail("cannot compile strata-poly locally: engine-poly/CMakeLists.txt carries no project version")
+    src_hash = poly_source_hash()
+    archs_now = local_build_archs(list(gpu.get("archs") or [gpu["arch"]]), gpus())
+    base = shape_engine.root("poly")
+    folder = base / "engine" / f"{ver}-{EC.host_platform()}-cuda-cuda{int(cuda_tk or 13)}"
+    exe = folder / "strata-poly"
+    prev = json.loads((folder / "BUILD.json").read_text(encoding="utf-8")) if (folder / "BUILD.json").exists() else {}
+    vsrc = source_hash(VISION_SOURCES)
+    reader_needed = images and not ((folder / VEXE).exists() and prev.get("vision") == "cpu" and prev.get("vision_src") == vsrc)
+    engine_ok = (prev.get("source") == "local" and prev.get("backend") == "cuda" and exe.exists()
+                 and prev.get("version") == ver and prev.get("src") == src_hash
+                 and (poly_binary_version(exe) or ver) == ver          # a binary of another version is compiled again
+                 and {str(a) for a in archs_now} <= set(arch_names(prev.get("archs"))))
+    if engine_ok and not reader_needed:
+        ok(f"strata-poly already built for this PC ({ver}, source unchanged): nothing to compile")
+        return folder
+    build_dir = src / "build-poly"
+    cmake, ninja = ensure_build_tools()              # the venv's cmake and ninja, as build_shape_engine's
+    cfg_cmd = [cmake, "-S", str(src), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release", "-G", "Ninja",
+               *forward_slash_defs([f"-DCMAKE_MAKE_PROGRAM={ninja}"])]
+    cfg_cmd += ["-DSTRATA_GEOMETRY=q4_lite", "-DSTRATA_NATIVE_EXPERTS=ON", "-DSTRATA_BUILD_POLY=ON", "-DSTRATA_BUILD_TESTS=OFF",
+                "-DSTRATA_ENABLE_CUDA=ON", "-DSTRATA_ENABLE_HIP=OFF", *shape_engine_cuda_defs(gpu, cuda_tk, yes)]
+    say(f"  compiling strata-poly locally (--build) in {build_dir} ...")
+    run(cfg_cmd)
+    run([cmake, "--build", str(build_dir), "--target", "strata-poly", "--config", "Release"])
+    built = next((c for c in (build_dir / "strata-poly", build_dir / "Release" / "strata-poly") if c.is_file()), None)
+    if built is None:
+        fail(f"local build of strata-poly finished but the binary was not found in {build_dir}")
+    folder.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, exe)
+    if not WIN:
+        exe.chmod(exe.stat().st_mode | 0o755)
+    # The runtime files a fetched component carries beside the engine - the CUDA libraries, the licences, the system
+    # library note: carried over from the installed component, so the new folder stands on its own.  The picture
+    # reader is not carried: a build gets it from this tree's tools/vision below, as a local q4_lite build does.
+    carried = _poly_installed_folder(base, exclude=folder)
+    if carried is not None:
+        for item in sorted(carried.rglob("*")):
+            rel = item.relative_to(carried)
+            if rel.parts[0] in ("strata-poly", "BUILD.json", EC.MANIFEST, VEXE):
+                continue                                        # the engine, the stamps and the reader: this build's own
+            target = folder / rel
+            if item.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif not target.exists():
+                shutil.copy2(item, target)
+    meta = {"version": ver, "backend": "cuda", "source": "local", "shape": "poly",
+            "entrypoint": "strata-poly", "src": src_hash, "archs": archs_now}
+    if images and not (folder / VEXE).exists():
+        say("  Compiling the image encoder (for the CPU) ...")
+        cmake_build(ROOT / "tools" / "vision", ROOT / "build-vision", "strata-vision",
+                    ["-DSTRATA_VISION_CUDA=OFF", "-DSTRATA_PORTABLE=OFF"],
+                    find_vcvars() if WIN else None,
+                    "build-vision-cpu.bat" if WIN else "")
+        shutil.copy2(ROOT / "build-vision" / "bin" / VEXE, folder / VEXE)
+        ok(f"image encoder (CPU): {folder / VEXE}")
+        meta.update({"vision": "cpu", "vision_src": vsrc})
+    (folder / "BUILD.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    # The manifest every start verifies: every file of the folder, as a fetched component's lists.  No "local" flag
+    # (engine_component.resolve keeps those out of the choice until `strata components use` picks one): the poly
+    # component has no feed to be fetched from, so the newest - this build - is the engine, and the notes say where
+    # it came from.
+    def sha256_of(p: Path) -> str:
+        digest = hashlib.sha256()
+        with p.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+        return digest.hexdigest()
+    entries = [{"path": item.name, "sha256": sha256_of(item), "bytes": item.stat().st_size}
+               for item in sorted(folder.iterdir()) if item.is_file() and item.name != EC.MANIFEST]
+    manifest = {"schema_version": 2, "id": "strata-poly", "name": "strata-poly", "shape": "poly", "version": ver,
+                "platform": EC.host_platform(), "backend": "cuda",
+                "archs": [f"sm_{a}" if str(a).isdigit() else str(a) for a in archs_now],
+                "min_driver": {}, "build_id": f"local:{src_hash}", "min_runtime": None,
+                "entrypoint": "strata-poly", "files": entries, "signature": None,
+                "notes": "built on this computer from engine-poly/ (strata setup --build); not signed by Strata"}
+    (folder / EC.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    component = EC.read_manifest(folder, "strata-poly")
+    EC.verify(component, full=True)                  # the folder is what the manifest says before it is handed on
+    ok(f"built strata-poly locally: {exe}")
+    return folder
+
+
+def _poly_installed_folder(base: Path, exclude: Path) -> Path | None:
+    """The installed strata-poly component folder a start resolves to (None: none installed, or the folder being
+    built): the runtime files a new build carries over come from it."""
+    from strata_control import engine_component as EC
+    try:
+        found = EC.resolve(base, component_id="strata-poly", full=False)
+    except Exception:                                    # noqa: BLE001 - no installed component: nothing to carry
+        return None
+    return found.root if found.root != exclude else None
+
+
 def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py). That engine is a
     separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588), and for
@@ -13541,6 +13698,12 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     profile = pack / qwen4_family.GGUF_PROFILE_FILE
     if not profile.is_file():
         qwen4_family.write_uniform_profile(profile)
+    # M3: the source build is the first priority (--build, outside the app): compile engine-poly/ and install it as
+    # the component strata-poly, unless the installed component is already this exact source (build_poly_engine's
+    # stamp - the fork's changes, the routed-expert override above, live only in this tree).  The resolve below then
+    # finds it: the newest version wins, as it finds a fetched component.
+    if getattr(a, "build", False) and not CONTROL:
+        build_poly_engine(gpu, hip, cuda_tk, getattr(a, "yes", False), images=vision)
     # the strata-poly component (resolved for the display + the picture reader; the config names the component)
     poly_dir, poly_ver = None, None
     try:
