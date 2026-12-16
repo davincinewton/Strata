@@ -9897,9 +9897,11 @@ def use_cuda12(cards, cfg_path: Path, cfg: dict, yes: bool) -> dict:
     return cfg
 
 
-def write_run_script(model, cfg_path, port, open_browser=True):
-    """run-<model>.bat / .sh: the server with this config; `open_browser` False (#609: --no-browser) leaves --open out."""
-    serve = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path),
+def write_run_script(model, cfg_path, port, open_browser=True, server_script="server.py"):
+    """run-<model>.bat / .sh: the server with this config; `open_browser` False (#609: --no-browser) leaves --open out.
+    `server_script`: the serve entry point (server.py for the Strata engines; server-poly.py for the vendored
+    strata-poly engine, M3)."""
+    serve = [sys.executable, str(ROOT / "serve" / server_script), "--engine", "strata", "--config", str(cfg_path),
              "--port", str(port)] + (["--open"] if open_browser else [])
     home().mkdir(parents=True, exist_ok=True)           # #7012: the Terminal's install folder may not exist yet
     if WIN:
@@ -12756,6 +12758,7 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
+    cfg["qwen4_engine"] = getattr(a, "_qwen4_engine", "strata")   # M3: remember the engine choice
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
@@ -13078,6 +13081,7 @@ def install_qwen4_metal(a, family, fam, gpu, port, adopted, *, model, ctx, tag, 
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
+    cfg["qwen4_engine"] = getattr(a, "_qwen4_engine", "strata")   # M3: remember the engine choice
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
@@ -13442,6 +13446,7 @@ def install_qwen4_main(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
+    cfg["qwen4_engine"] = getattr(a, "_qwen4_engine", "strata")   # M3: remember the engine choice
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")
@@ -13454,6 +13459,122 @@ def install_qwen4_main(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     if a.no_start:
         return 0
     return start(cfg_path, port)
+
+
+def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, vram_gib, ram_gib, unified, backend, ctx_cap=None):
+    """M3: Qwen4-35B-A3B on the vendored strata-poly engine (component strata-poly, source in engine-poly/).
+    Native GGUF — NO iq_pack conversion: download the two shards + the picture reader, extract the tokenizer, and
+    write a run config whose exe is component:strata-poly. The drafter is the engine's embedded MTP (blk.40 is
+    inside shard 1; on by default). The engine rule (qwen4_family.qwen4_engine_choice) sent this PC here."""
+    ok("engine: strata-poly (the bundled engine — reads GGUF directly, no conversion)")
+    vision = qwen4_vision_wanted(a)
+    if getattr(a, "vision", None) is None and not a.yes:
+        say()
+        say("  Images: the model can also read pictures (the picture file comes with the model; the reader runs on the CPU).")
+        vision = ask("Do you want images?", ["y", "n"], "y", a.yes) == "y"
+    builds = qwen4_family.GGUF_BUILDS
+    rec = qwen4_family.GGUF_BUILD
+    model = a.model if a.model in builds else None
+    if not model:
+        if a.yes:
+            model = rec
+        else:
+            say()
+            say("  Which quantisation? (the two shards and the picture reader come with every one)")
+            for g in builds:
+                say(f"    {g:16s} {qwen4_family.gguf_about(g)}" + ("   (recommended)" if g == rec else ""))
+            model = builds[int(ask("Which quant?", [str(i) for i in range(1, len(builds) + 1)], str(builds.index(rec) + 1), a.yes)) - 1]
+    ok(f"quant: {model}")
+    ctxs = qwen4_fit.contexts_for(model)
+    if ctx_cap:
+        ctxs = [c for c in ctxs if c <= ctx_cap] or [ctx_cap]
+    dflt = qwen4_family.DEFAULT_CONTEXT if qwen4_family.DEFAULT_CONTEXT in ctxs else max(ctxs)
+    ctx = a.context or dflt
+    if not a.context and not a.yes:
+        say()
+        say("  Context length = how much text the model can see at once. strata-poly streams the KV cache, so a long")
+        say("  context costs RAM, not video memory.")
+        for i, c in enumerate(ctxs, 1):
+            say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == dflt else ""))
+        ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(dflt) + 1), a.yes)) - 1]
+    ctx = min(ctx, qwen4_fit.max_context_for(model))
+    ok(f"context: {ctx} tokens")
+    kv = a.kv if str(a.kv or "").lower() in ("fp16", "q8_0", "q4_0", "nvfp4") else "q8_0"
+    ok(f"KV cache: {kv}")
+    mtp_off = str(getattr(a, "mtp", "") or "").lower() == "off"
+    ok(f"draft layer: embedded MTP ({'off' if mtp_off else 'on'})")
+    tag = run_tag(a, family, fam, model)
+    # M3: a poly install names its config, start script, pack and log with a "-poly" suffix, so it sits beside
+    # the Strata engine's config of the same model instead of replacing it (the model files are shared).
+    poly_tag = tag + qwen4_family.QWEN4_POLY_TAG_SUFFIX
+    folder = qwen4_folder(a)
+    own = bool(getattr(a, "gguf_dir", None))
+    folder.mkdir(parents=True, exist_ok=True)
+    shard1 = qwen4_gguf_fetch(a, "shard1", folder, own, model, patch=False)   # poly reads blk.40 natively: no MTP sidecar patch
+    shard2 = qwen4_gguf_fetch(a, "shard2", folder, own, model)
+    mmproj = None
+    if vision:
+        try:
+            mmproj = qwen4_gguf_fetch(a, "mmproj", folder, own, model)
+        except SystemExit:
+            warn("the picture reader could not be fetched: pictures are off for now")
+            vision = False
+    ok(f"model files: {shard1.name}, {shard2.name}" + (f", {mmproj.name}" if mmproj else ""))
+    # tokenizer + expert profile (no conversion: strata-poly reads the GGUF as it is)
+    data, _ = data_folder_for(a)
+    pack = data / "packs" / poly_tag.lower()
+    pack.mkdir(parents=True, exist_ok=True)
+    tokdir = pack / "tokenizer"
+    if not (tokdir / "vocab.json").is_file():
+        run([sys.executable, str(ROOT / "tools" / "strata_tokenizer.py"), "--gguf", str(shard1), "--out", str(pack)])
+    ok(f"tokenizer: {tokdir}")
+    profile = pack / qwen4_family.GGUF_PROFILE_FILE
+    if not profile.is_file():
+        qwen4_family.write_uniform_profile(profile)
+    # the strata-poly component (resolved for the display + the picture reader; the config names the component)
+    poly_dir, poly_ver = None, None
+    try:
+        from strata_control import engine_component as EC, shape_engine
+        found = EC.resolve(shape_engine.root("poly"), component_id="strata-poly", full=False)
+        poly_dir, poly_ver = Path(found.exe).parent, found.version
+        ok(f"strata-poly engine: {poly_ver} ({found.platform}-{found.backend})")
+    except Exception:                                    # noqa: BLE001 - an uninstalled component is named at the start, not here
+        ok("strata-poly engine: component strata-poly (installed with this setup)")
+    args = ["--model", str(shard1), "--max-context", str(ctx), "--kv", kv, "--kv-resident", "32768",
+            "--expert-profile", str(profile), "--conversation-cache-mib", "auto"]
+    if mtp_off:
+        args.append("--no-draft")
+    cfg = {"exe": "component:strata-poly", "args": args, "cwd": str(ROOT), "tokenizer": str(tokdir),
+           "model_name": qwen4_family.model_key(model), "arch": fam["arch"],
+           "log": str(home() / f"strata-{poly_tag.lower()}.log"), "lib_dirs": [], "port": port,
+           "drafting": "off", "qwen4_engine": "poly"}
+    if backend != "cuda":
+        cfg["backend"] = backend
+    if mmproj is not None and poly_dir is not None and (poly_dir / VEXE).is_file():
+        cfg["vision"] = {"exe": str(poly_dir / VEXE), "mmproj": str(mmproj), "model": str(shard1), "gpu": False,
+                         "max_tokens": vision_tokens(getattr(a, "vision_tokens", None), "cpu", None), "threads": vision_threads()}
+    if isinstance(getattr(a, "_roles", None), dict):
+        from strata_control import gpu_roles as GR
+        rcards = getattr(a, "_roles_cards", None) or [gpu]
+        cfg.update(GR.mirror(GR.parse_saved(a._roles) or a._roles, rcards))
+        cfg["gpus_asked"] = True
+    elif gpu.get("count", 1) > 1 or a.gpu is not None:
+        cfg["gpu"] = gpu["index"]
+        cfg["gpus_asked"] = True
+    if a.host:
+        cfg["host"] = a.host
+    if a.api_key:
+        cfg["api_key"] = a.api_key
+    if a.browser is not None:
+        cfg["open_browser"] = a.browser
+    cfg_path = home() / f"strata-{poly_tag.lower()}.json"
+    write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a))
+    script = write_run_script(poly_tag, cfg_path, port, cfg.get("open_browser") is not False, server_script="server-poly.py")
+    ok(f"start script: {script.name}")
+    say()
+    say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (model name: {qwen4_family.model_key(model)})")
+    say("  Engine: strata-poly (native GGUF, embedded MTP). Next time: just run the start script.")
+    return 0
 
 
 def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
@@ -13471,6 +13592,37 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     if first is not None:
         gpu = first[4]
     vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
+    # M3: which engine runs Qwen4-35B-A3B (the rules in qwen4_family.qwen4_engine_choice). Strata is the default.
+    engine, ctx_cap, decided = qwen4_family.qwen4_engine_choice(vram_gib, amd, env=os.environ)
+    if not decided:                                          # the ask case: a saved choice avoids asking again
+        try:
+            saved = json.loads(Path(adopted).read_text(encoding="utf-8-sig")).get("qwen4_engine") if adopted is not None and Path(adopted).is_file() else None
+        except Exception:                                    # noqa: BLE001 - a bad earlier config must not block setup
+            saved = None
+        if saved in qwen4_family.QWEN4_ENGINES:
+            engine, decided = saved, True
+    if not decided:
+        say()
+        say("  Which engine runs Qwen4-35B-A3B?")
+        say("  1) Strata   (recommended)   2) Poly")
+        say("")
+        say("  Strata - this repo's own engine, in every release.")
+        say("    + .strata tiers (Compact/Balanced/Ultra) and GGUF; the mature multi-GPU / vision /")
+        say("      serve stack.")
+        say("    - On an 8 GB card, 1M context + drafting does not fit (needs <=262K with MTP); GGUF")
+        say("      is converted at install (~27 GB extra disk).")
+        say("")
+        say("  Poly - the strata-poly engine, bundled alongside.")
+        say("    + Fits an 8 GB card with 1M context + MTP + vision; reads GGUF directly (no conversion).")
+        say("    - A second engine to keep in sync; based on engine 0.1.66; CUDA is the tested backend.")
+        say("")
+        engine = "poly" if ask("Which engine?", ["1", "2"], "1", a.yes) == "2" else "strata"
+    a._qwen4_engine = engine
+    a._qwen4_ctx_cap = ctx_cap
+    say(f"  Engine: {engine}" + (f" (context capped at {ctx_cap // 1024}K on this card)" if ctx_cap else ""))
+    if engine == "poly":
+        return install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, vram_gib=vram_gib, ram_gib=ram_gib,
+                                  unified=unified, backend=backend, ctx_cap=ctx_cap)
     vision = qwen4_vision_wanted(a)
     if getattr(a, "vision", None) is None and not a.yes:     # no word about pictures: asked, as the main flow asks it (the default stays on)
         say()
@@ -13532,14 +13684,20 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     ctx = a.context or qwen4_family.DEFAULT_CONTEXT
     if not a.context and not a.yes:
         ctxs = qwen4_fit.contexts_for(model)                  # one maximum per source (qwen4_fit.contexts_for)
+        if ctx_cap:                                           # M3: this card's context cap (AMD < 12 GB)
+            ctxs = [c for c in ctxs if c <= ctx_cap] or [ctx_cap]
+        dflt = qwen4_family.DEFAULT_CONTEXT if qwen4_family.DEFAULT_CONTEXT in ctxs else max(ctxs)
         say()
-        say(f"  Context length = how much text the model can see at once ({qwen4_family.DEFAULT_CONTEXT // 1024}K by default).")
+        say(f"  Context length = how much text the model can see at once ({dflt // 1024}K by default).")
         for i, c in enumerate(ctxs, 1):
-            say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == qwen4_family.DEFAULT_CONTEXT else ""))
-        ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(qwen4_family.DEFAULT_CONTEXT) + 1), a.yes)) - 1]
+            say(f"  {i}) {c // 1024}K tokens" + ("   (recommended)" if c == dflt else ""))
+        ctx = ctxs[int(ask("Context?", [str(i) for i in range(1, len(ctxs) + 1)], str(ctxs.index(dflt) + 1), a.yes)) - 1]
     if ctx > qwen4_fit.max_context_for(model):                # this build's maximum (qwen4_fit.contexts_for): the largest it takes is used
         ctx = qwen4_fit.max_context_for(model)
         say(f"  {model} takes up to {ctx // 1024}K tokens of context; using {ctx // 1024}K.")
+    if ctx_cap and ctx > ctx_cap:                             # M3: this card's context cap (AMD < 12 GB: Strata does not fit a longer one)
+        ctx = ctx_cap
+        say(f"  This card runs up to {ctx_cap // 1024}K tokens of context; using {ctx_cap // 1024}K.")
     ok(f"context: {ctx} tokens")
     tag = run_tag(a, family, fam, model)
     folder = qwen4_folder(a)
@@ -13666,6 +13824,7 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     if a.browser is not None:
         cfg["open_browser"] = a.browser
     cfg_path = home() / f"strata-{tag.lower()}.json"
+    cfg["qwen4_engine"] = getattr(a, "_qwen4_engine", "strata")   # M3: remember the engine choice
     write_setup_config(cfg_path, cfg, adopted if adopted is not None and adopted.name == cfg_path.name else None, explicit_args(a), after_carry=qwen4_off_cleaner(a, loop_on))
     script = write_run_script(tag, cfg_path, port, cfg.get("open_browser") is not False)
     ok(f"start script: {script.name}")

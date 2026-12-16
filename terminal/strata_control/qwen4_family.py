@@ -132,6 +132,70 @@ def config_pictures(cfg, args=None) -> bool:
     return "--vision" in arg_list or bool(cfg.get("vision"))
 
 
+# ---- M3: which engine runs Qwen4-35B-A3B ----
+#: "strata" = this repo's q4_lite engine (component strata-q4-lite); "poly" = the bundled strata-poly engine
+#: (component strata-poly, vendored in engine-poly/, packaged as a local component).  One run config key
+#: ("qwen4_engine") records the choice; STRATA_QWEN4_ENGINE=poly|strata overrides it.
+QWEN4_ENGINE_ENV = "STRATA_Q4LITE_ENGINE"
+QWEN4_ENGINES = ("strata", "poly")
+#: A strata-poly install names its run config, start script, pack and log with this suffix, so it sits
+#: beside the Strata engine's config of the same model instead of replacing it (the model files are shared).
+QWEN4_POLY_TAG_SUFFIX = "-poly"
+#: Non-AMD cards below this VRAM go to poly: poly fits 1M context + MTP on an 8 GB card, Strata's prefill
+#: QSA staging does not (the G7 gap).  One named place to change the threshold.
+QWEN4_POLY_MIN_VRAM_GB = 12.0
+#: AMD cards below QWEN4_POLY_MIN_VRAM_GB run Strata with the context capped here: poly has no vision on an
+#: AMD card (its image encoder is a CUDA program), so AMD stays on Strata, and Strata does not fit a longer
+#: context on a small card, so the context menu stops at the model's trained 256K.
+QWEN4_AMD_SMALL_CTX = 262144
+
+
+def qwen4_engine_choice(vram_gib, amd, *, env=None):
+    """The M3 engine rule, with no prompting: `(engine, ctx_cap, decided)`.
+
+    * `STRATA_Q4LITE_ENGINE=poly|strata` (env, or the run config's "qwen4_engine") wins;
+    * an AMD card -> "strata" (poly has no vision on AMD); under QWEN4_POLY_MIN_VRAM_GB the context is capped
+      at QWEN4_AMD_SMALL_CTX;
+    * a non-AMD card under QWEN4_POLY_MIN_VRAM_GB -> "poly";
+    * otherwise `decided` is False and the caller asks (strata default / poly).
+    `ctx_cap` is the context ceiling to offer, or None for no cap."""
+    import os
+    e = (env if env is not None else os.environ).get(QWEN4_ENGINE_ENV)
+    small = bool(vram_gib) and float(vram_gib) < QWEN4_POLY_MIN_VRAM_GB
+    if e and str(e).strip().lower() in QWEN4_ENGINES:
+        e = str(e).strip().lower()
+        cap = QWEN4_AMD_SMALL_CTX if (e == "strata" and amd and small) else None
+        return e, cap, True
+    if amd:
+        return "strata", (QWEN4_AMD_SMALL_CTX if small else None), True
+    if small:
+        return "poly", None, True
+    return None, None, False
+
+
+def is_poly_config(cfg) -> bool:
+    """Is this run config a strata-poly one (M3)?  install_qwen4_poly writes `"qwen4_engine": "poly"`;
+    the engine reference is the fallback (a config edited by hand).  Everything that starts a server from a
+    config (the runtime's managed start, `strata serve`, tuning) asks this before choosing the entry point:
+    strata-poly takes the config's args verbatim (serve/server-poly.py), not the flags server.py appends."""
+    if not isinstance(cfg, dict):
+        return False
+    if str(cfg.get("qwen4_engine") or "").strip().lower() == "poly":
+        return True
+    ref = str(cfg.get("exe") or "").replace("\\", "/")
+    return ref == "component:strata-poly" or ref.rsplit("/", 1)[-1].lower() == "strata-poly"
+
+
+def is_poly_config_file(path) -> bool:
+    """is_poly_config for a run config on disk; False when it cannot be read (never blocks a start)."""
+    import json
+    from pathlib import Path
+    try:
+        return is_poly_config(json.loads(Path(str(path)).read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError):
+        return False
+
+
 def main_route_default(build=None, backend=None, *, vram_gib=None, ctx=None, model_bytes=None, ram_gib=None, env: dict | None = None, components=None, pictures: bool | None = None) -> bool:
     """The default route rule (see QWEN4_ON_MAIN_ENV above), WITHOUT the switch: True when the backend is CUDA or SYCL, the installed engine declares `strata_on_main`, the tier does not fit `vram_gib`
     (None: read from the card where that is possible) with the file at hand (`model_bytes`: v2 or v3 size; None: the current pin), and this PC's RAM (`ram_gib`, None: read) covers the main route's own need

@@ -953,6 +953,20 @@ def plan_restart(name: str, *, allow_source_switch: bool = False,
                         "allow_source_migration": allow_source_migration})
 
 
+def server_entry_for(source_bytes: bytes) -> list[str]:
+    """The server entry point a managed start runs for this run config.  A strata-poly config (M3) starts
+    through serve/server-poly.py, which applies the poly seams (the config's args verbatim; the image_pad
+    key) — server.py would append flags strata-poly refuses.  Everything else keeps the stock start.  An
+    unreadable config never changes the stock start."""
+    try:
+        from strata_control import qwen4_family
+        if qwen4_family.is_poly_config(json.loads(source_bytes)):
+            return [str(ROOT / "serve" / "server-poly.py")]
+    except Exception:                                    # noqa: BLE001
+        pass
+    return ["-m", "serve.server"]
+
+
 class Host:
     def __init__(self, name: str, shutdown_timeout: float, startup_wait: float = 300,
                  expected_profile_revision: str | None = None,
@@ -1074,6 +1088,7 @@ class Host:
                        "--owner-fd", "0" if WINDOWS else str(reader)]
         attestation_key = secrets.token_bytes(32)
         expected_attestation = launch_identity.attestation(attestation_key, source_bytes, server_args)
+        server_entry = server_entry_for(source_bytes)       # M3: serve/server-poly.py for a strata-poly config, else the stock serve.server
         child_env = arena_env(quiet_crash_env(os.environ.copy()))   # no debugger on a user's machine for the server's engine and reader; glibc arenas capped (childenv)
         child_env["STRATA_OWNER_ATTEST_KEY"] = attestation_key.hex()
         child_env["STRATA_NO_ACQUIRE"] = "1"      # a managed server never installs or downloads (acquisition.py)
@@ -1081,7 +1096,7 @@ class Host:
         try:
             with os.fdopen(descriptor, "ab") as stream:
                 if WINDOWS:
-                    self.child = subprocess.Popen([sys.executable, "-m", "serve.server", *server_args],
+                    self.child = subprocess.Popen([sys.executable, *server_entry, *server_args],
                                                   cwd=ROOT, stdin=subprocess.PIPE, stdout=stream,
                                                   stderr=subprocess.STDOUT, close_fds=True, env=child_env,
                                                   creationflags=subprocess.CREATE_NO_WINDOW)
@@ -1089,7 +1104,7 @@ class Host:
                     from serve import winjob
                     winjob.contain(self.child)
                 else:
-                    self.child = subprocess.Popen([sys.executable, "-m", "serve.server", *server_args],
+                    self.child = subprocess.Popen([sys.executable, *server_entry, *server_args],
                                                   cwd=ROOT, stdin=subprocess.DEVNULL, stdout=stream,
                                                   stderr=subprocess.STDOUT, close_fds=True,
                                                   pass_fds=(reader,), start_new_session=True, env=child_env)

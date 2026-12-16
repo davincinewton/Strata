@@ -1080,6 +1080,19 @@ def _serve(a: argparse.Namespace) -> int:
     for problem in problems:
         if problem.startswith(own):
             return _serve_error(a, problem, 6)
+    # M3: a strata-poly config needs the poly seams before server.py's main runs (server.py would append
+    # flags strata-poly refuses). Loading serve/server-poly.py applies them; it only serves under __main__.
+    try:
+        from strata_control import qwen4_family
+        if qwen4_family.is_poly_config_file(plan["source_config"]):
+            import importlib.util
+            _poly_entry = Path(__file__).resolve().parents[1] / "serve" / "server-poly.py"
+            _spec = importlib.util.spec_from_file_location("serve.server_poly", str(_poly_entry))
+            if _spec is not None and _spec.loader is not None:
+                _module = importlib.util.module_from_spec(_spec)
+                _spec.loader.exec_module(_module)
+    except Exception:                                        # noqa: BLE001 - never change the stock start on a failure to look
+        pass
     from serve.server import main as server_main
     if os.name not in ("posix", "nt"):
         return _serve_foreground(server_main, args, plan, output=a.output, quiet=a.quiet)

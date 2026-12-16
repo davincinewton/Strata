@@ -2902,12 +2902,15 @@ class Runner:
     # ---- 4. tuning
     def tuning_applies(self) -> bool:
         """The launch can run "strata tune auto" for this model: the standard engines and the Qwen4 GGUF builds (UD-IQ3_XXS ...; the same tune works on their profile).
-        Not Hy4-Flash, Inkling-2-Mini, Ling or the Qwen4 .strata builds: they have no tuning settings."""
+        Not Hy4-Flash, Inkling-2-Mini, Ling or the Qwen4 .strata builds: they have no tuning settings.
+        Nor a strata-poly config (M3): it runs with the engine's own defaults, and a tune's presets are flags of the Strata engine."""
         if S.is_hy4_gguf(self.s):
             return False
         if self.is_qwen4():
             from strata_control import qwen4_family
-            return qwen4_family.is_gguf_build(self.s.model)
+            if not qwen4_family.is_gguf_build(self.s.model):
+                return False
+            return not (self.config_path is not None and qwen4_family.is_poly_config_file(self.config_path))
         return not self.is_native_strata_family()
 
     def tune(self) -> None:
@@ -2916,7 +2919,10 @@ class Runner:
             return
         if not self.tuning_applies():                        # Hy4-Flash, Inkling-2-Mini, Ling and the Qwen4 .strata builds have no tuning knobs (#R1: it used to return here without a word and the launch went on as if tuned)
             if s.family not in ("hy4-flash", "inkling-2-mini"):
-                self.emit("tune", "Tuning skipped: this model has no tuning settings.", 100)
+                from strata_control import qwen4_family
+                poly = self.config_path is not None and qwen4_family.is_poly_config_file(self.config_path)
+                self.emit("tune", "Tuning skipped: the poly engine runs with its own settings." if poly
+                          else "Tuning skipped: this model has no tuning settings.", 100)
             return
         from strata_control import presets
         if not self.retune:

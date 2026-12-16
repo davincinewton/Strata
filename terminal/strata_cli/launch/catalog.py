@@ -866,11 +866,16 @@ class Catalog:
         return out
 
     def installed_config(self, tag: str) -> Path | None:
-        name = f"strata-{tag.lower()}.json"
-        for folder in [self.root, *[p.path for p in self.places if p.path != self.root]]:
-            p = folder / name
-            if p.is_file():
-                return p
+        # M3: a strata-poly install names its config with a "-poly" suffix (it sits beside the Strata engine's
+        # config of the same model).  The stock name wins; the poly one is the fallback.
+        from strata_control import qwen4_family
+        folders = [self.root, *[p.path for p in self.places if p.path != self.root]]
+        for suffix in ("", qwen4_family.QWEN4_POLY_TAG_SUFFIX):
+            name = f"strata-{tag.lower()}{suffix}.json"
+            for folder in folders:
+                p = folder / name
+                if p.is_file():
+                    return p
         return None
 
     def installed_with_files(self, tag: str) -> bool:
