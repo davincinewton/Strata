@@ -9214,15 +9214,16 @@ def settings_summary(cfg: dict, port=None) -> str:
 
 
 def start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open_browser=True, yes=False,
-          layer_split=None, keep=None) -> int:
+          layer_split=None, keep=None, server_script="server.py") -> int:
     """Start the model.  Nothing is installed, downloaded or compiled while it starts (strata_control/acquisition.py):
-    what is missing is named with the command that installs it (SETUP / UPDATE / strata install)."""
+    what is missing is named with the command that installs it (SETUP / UPDATE / strata install).  `server_script` is
+    the serve entry point (server.py for the Strata engines; server-poly.py for the vendored strata-poly, M3)."""
     with acquisition.forbidden():
-        return _start(cfg_path, port, gpu, open_browser, yes, layer_split, keep)
+        return _start(cfg_path, port, gpu, open_browser, yes, layer_split, keep, server_script)
 
 
 def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open_browser=True, yes=False,
-           layer_split=None, keep=None) -> int:
+           layer_split=None, keep=None, server_script="server.py") -> int:
     """keep: settings given on this start that the model keeps from now on (--host, --api-key, --draft-vocab,
     --vram-reserve-mib)."""
     cfg = upgrade_config(cfg_path, json.loads(cfg_path.read_text(encoding="utf-8-sig")))
@@ -9264,7 +9265,7 @@ def _start(cfg_path: Path, port: int | None, gpu: int | list | None = None, open
         refresh_draft_vocab(Path(cfg["args"][cfg["args"].index("--mtp") + 1]), cfg.get("draft_vocab", "cjk"))
         from strata_control import drafting
         refresh_dflash2_vocab(drafting.data_dir_of(cfg["args"]), cfg.get("draft_vocab", "cjk"))
-    cmd = [sys.executable, str(ROOT / "serve" / "server.py"), "--engine", "strata", "--config", str(cfg_path),
+    cmd = [sys.executable, str(ROOT / "serve" / server_script), "--engine", "strata", "--config", str(cfg_path),
            "--port", str(port or cfg.get("port", 8080))]
     if cfg.get("backend") == "hip":                    # AMD, numbered as HIP numbers them (setup's KFD order)
         if WIN and not component:
@@ -13481,8 +13482,8 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         else:
             say()
             say("  Which quantisation? (the two shards and the picture reader come with every one)")
-            for g in builds:
-                say(f"    {g:16s} {qwen4_family.gguf_about(g)}" + ("   (recommended)" if g == rec else ""))
+            for i, g in enumerate(builds, 1):
+                say(f"  {i}) {g:16s} {qwen4_family.gguf_about(g)}" + ("   (recommended)" if g == rec else ""))
             model = builds[int(ask("Which quant?", [str(i) for i in range(1, len(builds) + 1)], str(builds.index(rec) + 1), a.yes)) - 1]
     ok(f"quant: {model}")
     ctxs = qwen4_fit.contexts_for(model)
@@ -13572,9 +13573,14 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     script = write_run_script(poly_tag, cfg_path, port, cfg.get("open_browser") is not False, server_script="server-poly.py")
     ok(f"start script: {script.name}")
     say()
+    say("All set.")
     say(f"  API (OpenAI):     http://127.0.0.1:{port}/v1   (model name: {qwen4_family.model_key(model)})")
-    say("  Engine: strata-poly (native GGUF, embedded MTP). Next time: just run the start script.")
-    return 0
+    say(f"  API (Anthropic):  http://127.0.0.1:{port}/v1/messages")
+    say("  Engine:           strata-poly (native GGUF, embedded MTP)")
+    say(f"  Next time:        just run {script.name} - it starts right away")
+    if a.no_start:
+        return 0
+    return start(cfg_path, port, server_script="server-poly.py")
 
 
 def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
