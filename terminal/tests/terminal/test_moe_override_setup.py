@@ -150,22 +150,38 @@ class MoeOverrideChoice(unittest.TestCase):
 
 
 class MtpAfterOverride(unittest.TestCase):
-    def test_the_override_turns_mtp_off_and_drops_its_keys(self):
-        a = types.SimpleNamespace(moe_top_k=16, mtp=None)
-        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8):
+    def test_answering_no_turns_mtp_off_and_drops_its_keys(self):
+        a = types.SimpleNamespace(moe_top_k=16, mtp=None, yes=False)
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8), \
+             mock.patch.object(setup, "ask", return_value="n") as amock, \
+             mock.patch.object(setup, "say"):
             self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "off")
+        self.assertEqual(amock.call_args_list[0].args[0], "Run the MTP draft layer with the override?")
         self.assertEqual(a.mtp, "off")        # qwen4_off_cleaner takes the config's MTP keys with an --mtp off
 
-    def test_the_trained_width_keeps_mtp_on(self):
+    def test_answering_yes_keeps_mtp_at_the_override_width(self):
+        a = types.SimpleNamespace(moe_top_k=12, mtp=None, yes=False)
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8), \
+             mock.patch.object(setup, "ask", return_value="y") as amock, \
+             mock.patch.object(setup, "say"):
+            self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "auto")
+        self.assertEqual(amock.call_count, 1)
+        self.assertIsNone(a.mtp)
+
+    def test_the_trained_width_keeps_mtp_on_and_asks_nothing(self):
         a = types.SimpleNamespace(moe_top_k=8, mtp=None)
-        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8):
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=8), \
+             mock.patch.object(setup, "ask", side_effect=AssertionError("must not ask")) as amock:
             self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "auto")   # the override is a no-op at 8
+        amock.assert_not_called()
         self.assertIsNone(a.mtp)
 
     def test_a_width_the_geometry_does_not_declare_keeps_mtp_off(self):
         a = types.SimpleNamespace(moe_top_k=8, mtp=None)
-        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=None):
+        with mock.patch.object(setup, "qwen4_trained_top_k", return_value=None), \
+             mock.patch.object(setup, "ask", side_effect=AssertionError("must not ask")) as amock:
             self.assertEqual(setup.qwen4_mtp_after_override(a, "auto"), "off")    # the safe pairing
+        amock.assert_not_called()
         self.assertEqual(a.mtp, "off")
 
     def test_without_the_override_mtp_is_untouched(self):

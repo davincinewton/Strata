@@ -6207,11 +6207,11 @@ int main(int argc, char** argv) {
                 }
                 const int64_t k_train = K;
                 if (r != k_train) {
-                    if (!o.mtp.empty() || !o.draft.empty() || !o.draft_model.empty()) {
-                        std::fprintf(stderr, "strata generate: --moe-top-k runs without the MTP layer or a draft model for now "
-                                             "(they assume the trained width): drop --mtp / --draft\n");
-                        return 1;
-                    }
+                    // The drafter carries the session's width, so the MTP layer runs at r with the override on
+                    // (core/mtp.cpp takes K from ss.k and routes through the calibrated router_top10; verify
+                    // compares ss.k against g.n_expert_used).  Its quality and speed at a wide width are the
+                    // owner's experiment, not the default: setup asks (qwen4_mtp_after_override), and the pair
+                    // stays opt-in here.
                     K = r;
                     g.n_expert_used = r;
                     strata::kernels::moe_route_calib_set((int) k_train, cal == "token_alpha" ? 1 : 0);

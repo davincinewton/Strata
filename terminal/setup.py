@@ -11954,17 +11954,27 @@ def qwen4_trained_top_k(shape: str) -> int | None:
 
 
 def qwen4_mtp_after_override(a, mtp_mode: str) -> str:
-    """The routed-expert override runs without the MTP layer: the engine assumes the trained width and refuses the
-    combination at a start ("drop --mtp / --draft").  With the override on at a width other than the trained one,
-    MTP is off for this run - the config's MTP keys go with it, as an explicit --mtp off takes them
-    (qwen4_off_cleaner).  At the trained width the override is a no-op (the engine skips it whole) and MTP stays.
-    A width the geometry does not declare keeps the safe pairing, off."""
+    """The routed-expert override at a width other than the trained one runs with the MTP layer only when the owner
+    wants it: the drafter carries the session's width (core/mtp.cpp takes K from ss.k, routes through the calibrated
+    router_top10, verify compares ss.k), so the pair works - but its quality and speed at a wide width are the
+    owner's experiment, not the default, and setup asks, as the poly install asks the same question
+    (install_qwen4_poly).  Answer no - or a width the geometry does not declare - and MTP is off for the run, the
+    config's MTP keys going with it, as an explicit --mtp off takes them (qwen4_off_cleaner).  At the trained width
+    the override is a no-op (the engine skips it whole) and MTP stays."""
     if a.moe_top_k and mtp_mode != "off":
         trained = qwen4_trained_top_k(qwen4_family.SHAPE)
         if trained is not None and a.moe_top_k == trained:
             return mtp_mode
-        a.mtp = "off"
-        return "off"
+        if trained is not None:
+            say()
+            say("  The routed-expert override changes how many experts each token uses. The embedded MTP (the draft layer)")
+            say("  can run at that width too, or stay off.")
+            if ask("Run the MTP draft layer with the override?", ["y", "n"], "y", a.yes) != "y":
+                a.mtp = "off"
+                return "off"
+        else:
+            a.mtp = "off"
+            return "off"
     return mtp_mode
 
 
