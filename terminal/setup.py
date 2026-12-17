@@ -10540,14 +10540,25 @@ def _poly_installed_folder(base: Path, exclude: Path) -> Path | None:
 
 def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py). That engine is a
-    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, compiles `strata-hy4` / `strata-inkling` locally (#6588), and for
+    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, or when none of it is
+    in place (no download is hosted for a shape), compiles `strata-hy4` / `strata-inkling` locally (#6588), and for
     Qwen4-35B-A3B the `strata` program at the q4_lite geometry plus the CPU image reader (Q4_LITE_SHAPE: the GGUF engine; no second program)."""
     shape = SHAPE_ENGINE["shape"]
     llama = llama_cpp_if_here()
-    if getattr(a, "build", False) and not CONTROL:
-        from strata_control import shape_engine
+    from strata_control import shape_engine
+    # No download is hosted for a shape engine: when none is in place, compiling this source is the first choice
+    # even without --build (the owner, 2026-12-17).  --build compiles regardless of what is in place; a build that
+    # cannot run here (no toolchain) falls back to the fetch unless --build asked for the compile.
+    build = getattr(a, "build", False) or (not CONTROL and not shape_engine.installed(shape))
+    if build and not CONTROL:
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.Q4_LITE_SHAPE):
-            eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False), images=getattr(a, "_qwen4_images", True))
+            try:
+                eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False), images=getattr(a, "_qwen4_images", True))
+            except SystemExit:
+                if getattr(a, "build", False):
+                    raise
+                eng = None
+                warn("the local build of this engine could not run here; fetching the component instead")
             if eng is not None:
                 exe_path = eng / shape_engine.exe_name(shape)
                 SHAPE_ENGINE["local_exe"] = str(exe_path)
