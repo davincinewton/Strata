@@ -160,48 +160,13 @@ class TuningSkipsPoly(unittest.TestCase):
         self.assertTrue(r.tuning_applies())
 
 
-class SavedEngineChoice(unittest.TestCase):
-    """The saved engine choice answers the ask case only on the card it was made on (the 12-17 report: an
-    8 GB card's poly choice answered for a 12 GB card without asking)."""
+class SavedEngineChoiceGone(unittest.TestCase):
+    """No engine choice is remembered between runs (owner, 2026-12-17): the ask case asks every time, and the
+    saved-choice helper is gone - a previous config's "qwen4_engine" names the entry point, not the choice."""
 
-    def setUp(self):
+    def test_the_helper_is_gone(self):
         import setup as strata_setup
-        self.setup = strata_setup
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.path = Path(self._tmp.name) / "prev.json"
-        self.gpu = {"index": 1, "name": "NVIDIA GeForce RTX 3060"}
-
-    def write(self, cfg):
-        self.path.write_text(json.dumps(cfg), encoding="utf-8")
-
-    def test_the_choice_of_the_same_card_stands(self):
-        self.write({"qwen4_engine": "poly", "gpu": 1, "gpu_roles": {"0": "off", "1": "main"},
-                    "gpu_cards": {"0": "RTX 3070", "1": "RTX 3060"}})
-        self.assertEqual(self.setup.qwen4_saved_engine(self.path, self.gpu), "poly")
-
-    def test_the_choice_of_another_card_asks_again(self):
-        self.write({"qwen4_engine": "poly", "gpu": 0, "gpu_roles": {"0": "main", "1": "off"},
-                    "gpu_cards": {"0": "RTX 3070", "1": "RTX 3060"}})
-        self.assertIsNone(self.setup.qwen4_saved_engine(self.path, self.gpu))
-
-    def test_a_config_without_card_names_keeps_answering(self):
-        self.write({"qwen4_engine": "poly"})
-        self.assertEqual(self.setup.qwen4_saved_engine(self.path, self.gpu), "poly")
-
-    def test_the_gpu_index_finds_the_main_card_without_roles(self):
-        self.write({"qwen4_engine": "strata", "gpu": 1, "gpu_cards": {"1": "RTX 3060|01:00.0"}})
-        self.assertEqual(self.setup.qwen4_saved_engine(self.path, self.gpu), "strata")
-        self.write({"qwen4_engine": "strata", "gpu": 0, "gpu_cards": {"0": "RTX 3070", "1": "RTX 3060"}})
-        self.assertIsNone(self.setup.qwen4_saved_engine(self.path, self.gpu))
-
-    def test_nothing_saved_or_unreadable_asks(self):
-        self.assertIsNone(self.setup.qwen4_saved_engine(None, self.gpu))
-        self.assertIsNone(self.setup.qwen4_saved_engine(Path(self._tmp.name) / "missing.json", self.gpu))
-        self.path.write_text("{not json", encoding="utf-8")
-        self.assertIsNone(self.setup.qwen4_saved_engine(self.path, self.gpu))
-        self.write({"qwen4_engine": "dflash2"})
-        self.assertIsNone(self.setup.qwen4_saved_engine(self.path, self.gpu))
+        self.assertFalse(hasattr(strata_setup, "qwen4_saved_engine"))
 
 
 if __name__ == "__main__":

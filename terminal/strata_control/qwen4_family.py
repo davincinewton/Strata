@@ -156,11 +156,12 @@ QWEN4_AMD_SMALL_CTX = 262144
 def qwen4_engine_choice(vram_gib, amd, *, env=None):
     """The M3 engine rule, with no prompting: `(engine, ctx_cap, decided)`.
 
-    * `STRATA_Q4LITE_ENGINE=poly|strata` (env, or the run config's "qwen4_engine") wins;
+    * `STRATA_Q4LITE_ENGINE=poly|strata` (env) wins;
     * an AMD card -> "strata" (poly has no vision on AMD); under QWEN4_AMD_SMALL_VRAM_GB the context is capped
       at QWEN4_AMD_SMALL_CTX;
     * a non-AMD card under QWEN4_POLY_MIN_VRAM_GB -> "poly";
-    * otherwise `decided` is False and the caller asks (strata default / poly).
+    * otherwise `decided` is False and the caller asks (strata default / poly).  Every time: no engine choice
+      is remembered between runs (owner, 2026-12-17).
     `ctx_cap` is the context ceiling to offer, or None for no cap."""
     import os
     e = (env if env is not None else os.environ).get(QWEN4_ENGINE_ENV)

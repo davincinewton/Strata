@@ -11953,37 +11953,6 @@ def qwen4_trained_top_k(shape: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def qwen4_saved_engine(adopted, gpu) -> str | None:
-    """The engine an earlier config of this install chose, when that choice was made on the same main card.
-    The ask case of qwen4_family.qwen4_engine_choice (a card between the poly floor and the ask boundary, or
-    above it) asks again when the card changed: the saved choice belonged to the card it was made on (the 12-17
-    report: an 8 GB card's poly choice answered for a 12 GB card without asking).  None: nothing saved, or the
-    saved choice belongs to another card.  A config without the card names keeps answering - the old ones have
-    none and their choice still stands."""
-    try:
-        prev = json.loads(Path(adopted).read_text(encoding="utf-8-sig")) if adopted is not None and Path(adopted).is_file() else {}
-    except Exception:                                    # noqa: BLE001 - a bad earlier config must not block setup
-        return None
-    if not isinstance(prev, dict):
-        return None
-    saved = prev.get("qwen4_engine")
-    if saved not in qwen4_family.QWEN4_ENGINES:
-        return None
-    cards = prev.get("gpu_cards") or {}
-    main = None
-    for key, role in (prev.get("gpu_roles") or {}).items():
-        if str(role).lower() == "main":
-            main = cards.get(str(key))
-            break
-    if main is None and prev.get("gpu") is not None:
-        main = cards.get(str(prev.get("gpu")))
-    if main is None:
-        return saved                                     # an old config without the card names: its choice stands
-    from strata_control import gpu_roles as GR
-    now = GR.short_name({"name": gpu.get("name")}) if isinstance(gpu, dict) else ""
-    return saved if now and str(main).split("|")[0].strip() == now else None
-
-
 def qwen4_mtp_after_override(a, mtp_mode: str) -> str:
     """The routed-expert override at a width other than the trained one runs with the MTP layer only when the owner
     wants it: the drafter carries the session's width (core/mtp.cpp takes K from ss.k, routes through the calibrated
@@ -13816,11 +13785,9 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
         gpu = first[4]
     vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
     # M3: which engine runs Qwen4-35B-A3B (the rules in qwen4_family.qwen4_engine_choice). Strata is the default.
+    # The ask case asks every time: no engine choice is remembered between runs (owner, 2026-12-17 - a saved
+    # choice answered for another card once, and remembering it at all was not wanted).
     engine, ctx_cap, decided = qwen4_family.qwen4_engine_choice(vram_gib, amd, env=os.environ)
-    if not decided:                                          # the ask case: a saved choice avoids asking again -
-        saved = qwen4_saved_engine(adopted, gpu)             # on the card it was made on (qwen4_saved_engine)
-        if saved is not None:
-            engine, decided = saved, True
     if not decided:
         say()
         say("  Which engine runs Qwen4-35B-A3B?")
