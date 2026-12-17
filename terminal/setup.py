@@ -310,8 +310,14 @@ PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else "strata-linux-x64.zip"
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
 # The CUDA compiler as pip wheels, for a PC with no toolkit and no apt repo entry: the user-local way the toolchain
 # comes in (wheels in the venv, no sudo, any distribution).  13.0.88 matches CUDA_WHEELS' 13.0 libraries and the
-# compiler the ready-made engine is built with (#892: 13.0 is right on every card, RTX 50 included).
-CUDA13_NVCC_WHEELS = ["nvidia-cuda-nvcc==13.0.88", *CUDA_WHEELS]
+# compiler the ready-made engine is built with (#892: 13.0 is right on every card, RTX 50 included).  The compiler's
+# own dependencies (crt, nvvm) are pinned to the same 13.0.88: left unpinned, pip takes the newest (13.5.x) - a
+# toolchain mix no release is built with.  nvidia-cuda-cccl carries the CCCL headers (cub, thrust) nvcc 13.x
+# advertises as an implicit include (include/cccl, as engine/sycl/tools/get-cuda-headers.sh already installs its
+# cu12 half): no other wheel has them, and CMake's FindCUDAToolkit takes nvcc's advertised include directories as
+# they are and refuses to generate a build whose path does not exist.
+CUDA13_NVCC_WHEELS = ["nvidia-cuda-nvcc==13.0.88", "nvidia-cuda-crt==13.0.88", "nvidia-nvvm==13.0.88",
+                      "nvidia-cuda-cccl==13.0.85", *CUDA_WHEELS]
 MIN_DRIVER = 580                       # CUDA 13.0
 # Older NVIDIA GPUs (experimental): CUDA 13 dropped Pascal (sm_60/61) and Volta (sm_70), so a model whose GPUs include
 # one runs a second engine, built with CUDA 12.9 (-DSTRATA_EXPERIMENTAL_SM60=ON) and kept in its own folder: the
