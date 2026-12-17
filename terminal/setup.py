@@ -4787,6 +4787,10 @@ def pip_install(packages, what, extra=()):
         return
     stamp = Path(sys.prefix) / ".strata-pip.json"
     have = json.loads(stamp.read_text(encoding="utf-8")) if stamp.exists() and pip_stamp_is_ours(stamp) else []
+    # A stamp is a cache, not a fact: a venv pruned or recreated beside its stamp leaves it claiming packages this
+    # interpreter does not have (12-17: cmake and ninja "already installed", then "not found after installing
+    # them").  What the stamp claims but this interpreter does not have is installed again.
+    have = [p for p in have if _installed(req_name(p))]
     bare = {p.lower() for p in have if req_name(p) == p.lower()}
     need = [p for p in packages if p not in have and req_name(p) not in bare
             and not (bare and "==" in p and _installed(req_name(p)))]
