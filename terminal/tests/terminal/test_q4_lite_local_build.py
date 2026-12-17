@@ -117,6 +117,25 @@ class ShapeEngineStepBuildsQ4Lite(unittest.TestCase):
                 self.assertEqual(meta["component"], "missing")
             strata_setup.SHAPE_ENGINE.clear()
 
+    def test_a_mac_fetches_a_missing_engine_instead_of_compiling(self):
+        """The q4_lite build path has no Metal branch: a Mac without --build fetches like before."""
+        import setup as strata_setup
+        from strata_control import shape_engine as SE
+
+        with tempfile.TemporaryDirectory() as td:
+            strata_setup.SHAPE_ENGINE.clear()
+            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
+            a = SimpleNamespace(build=False, yes=True)
+            with mock.patch.object(strata_setup, "CONTROL", False), \
+                 mock.patch.object(strata_setup.sys, "platform", "darwin"), \
+                 mock.patch.object(SE, "installed", return_value=[]), \
+                 mock.patch.object(strata_setup, "build_shape_engine", side_effect=AssertionError("must not build")), \
+                 mock.patch.object(strata_setup, "shape_engine_fetch", return_value=None) as fmock:
+                _llama, _eng, meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
+                self.assertTrue(fmock.called)
+                self.assertEqual(meta["component"], "missing")
+            strata_setup.SHAPE_ENGINE.clear()
+
     def test_a_run_with_pictures_off_compiles_no_reader(self):
         import setup as strata_setup
 

@@ -10555,8 +10555,9 @@ def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
     from strata_control import shape_engine
     # No download is hosted for a shape engine: when none is in place, compiling this source is the first choice
     # even without --build (the owner, 2026-12-17).  --build compiles regardless of what is in place; a build that
-    # cannot run here (no toolchain) falls back to the fetch unless --build asked for the compile.
-    build = getattr(a, "build", False) or (not CONTROL and not shape_engine.installed(shape))
+    # cannot run here (no toolchain) falls back to the fetch unless --build asked for the compile.  A Mac is not
+    # compiled for q4_lite here (no Metal branch in that build): it fetches like before.
+    build = getattr(a, "build", False) or (not CONTROL and sys.platform != "darwin" and not shape_engine.installed(shape))
     if build and not CONTROL:
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.Q4_LITE_SHAPE):
             try:
