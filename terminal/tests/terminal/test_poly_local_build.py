@@ -232,6 +232,8 @@ class PolyInstallBuildFirst(unittest.TestCase):
 
     def setUp(self):
         import setup as strata_setup
+        from strata_control import engine_component as ec
+        self.ec = ec
         self.setup = strata_setup
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -252,6 +254,8 @@ class PolyInstallBuildFirst(unittest.TestCase):
         self.patches = [
             mock.patch.object(strata_setup, "home", return_value=td),
             mock.patch.object(strata_setup, "CONTROL", False),
+            mock.patch.object(ec, "resolve", return_value=SimpleNamespace(exe=td / "strata-poly", version="0.1.67",
+                                                                          platform="linux-x86_64", backend="cuda")),
             mock.patch.object(strata_setup, "qwen4_vision_wanted", return_value=True),
             mock.patch.object(strata_setup, "moe_override_choice", return_value=(None, None)),
             mock.patch.object(strata_setup.qwen4_fit, "contexts_for", return_value=[262144]),
@@ -280,15 +284,38 @@ class PolyInstallBuildFirst(unittest.TestCase):
         self.assertEqual(self.install(), 0)
         self.assertEqual(self.calls, ["build", "config"])          # the source build is the first priority
 
-    def test_without_build_the_installed_component_is_used(self):
-        self.a.build = False
-        self.assertEqual(self.install(), 0)
-        self.assertEqual(self.calls, ["config"])
+    def test_the_build_runs_without_build_too(self):
+        self.a.build = False                                       # a brand-new PC has no component and no feed:
+        self.assertEqual(self.install(), 0)                        # the source build is not optional for poly
+        self.assertEqual(self.calls, ["build", "config"])
+
+    def test_no_component_and_no_compile_possible_says_so(self):
+        from strata_control import engine_component as ec
+        with mock.patch.object(ec, "resolve", side_effect=OSError("nothing installed")):
+            with self.assertRaises(SystemExit):
+                self.install()
 
     def test_in_the_app_nothing_is_compiled(self):
         with mock.patch.object(self.setup, "CONTROL", True):
             self.assertEqual(self.install(), 0)
         self.assertEqual(self.calls, ["config"])                   # the config is written; the engine is not compiled
+
+
+class ProfileMagic(unittest.TestCase):
+    """The Strata engine reads the STRP v1 binary and nothing else: a text rank list in place is rewritten."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "expert-profile-40x256.bin"
+
+    def test_missing_and_text_are_not_ok_and_strp_is(self):
+        from strata_control import qwen4_family
+        self.assertFalse(qwen4_family.uniform_profile_ok(self.path))
+        self.path.write_text("0 0 33.0\n0 2 28.0\n", encoding="utf-8")
+        self.assertFalse(qwen4_family.uniform_profile_ok(self.path))
+        qwen4_family.write_uniform_profile(self.path)
+        self.assertTrue(qwen4_family.uniform_profile_ok(self.path))
 
 
 if __name__ == "__main__":

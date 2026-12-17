@@ -491,12 +491,13 @@ extracts the tokenizer. Its run config names the component (`exe: component:stra
 `qwen4_engine: "poly"`), and its files carry a `-poly` suffix (config, start script, pack, log), so a poly install
 sits beside a `q4_lite` install of the same model instead of replacing it; the model files are shared.
 
-`strata setup --build` compiles the engine from source first: it builds `engine-poly/` and installs the result
-as the component `strata-poly` — a folder beside the fetched ones, with the version and a hash of the sources
-stamped in its BUILD.json — unless the installed component is already this exact source, then nothing is compiled.
-The fork's own version cut is engine 0.1.67 (`engine-poly/PROVENANCE.md`): 0.1.66 is the upstream base the
-earlier packages carry, and `strata-poly --version` prints the build's version. Without `--build`, the installed
-component is used as it is.
+A poly setup compiles the engine from source first, with or without `--build`: it builds `engine-poly/` and
+installs the result as the component `strata-poly` — a folder beside the fetched ones, with the version and a
+hash of the sources stamped in its BUILD.json — unless the installed component is already this exact source,
+then nothing is compiled. A brand-new PC therefore needs no downloaded poly engine (no feed carries it); an AMD
+or Mac card cannot compile it and says so. The fork's own version cut is engine 0.1.67
+(`engine-poly/PROVENANCE.md`): 0.1.66 is the upstream base the earlier packages carry, and `strata-poly
+--version` prints the build's version.
 
 The start goes through `terminal/serve/server-poly.py`, which reuses `serve/server.py` and adapts the two things
 strata-poly needs: the run config's arguments verbatim (strata-poly refuses the flags the `q4_lite` start appends),

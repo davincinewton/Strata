@@ -1942,6 +1942,17 @@ def load_calibrated_profile(n_layer: int = 40, n_expert: int = 256, *, path: Pat
     return raw
 
 
+def uniform_profile_ok(path) -> bool:
+    """Can the engine read this expert profile: the STRP v1 binary write_uniform_profile writes.  A text rank list
+    in place (an older tool's, or a hand-made file) makes every Strata start die at "does not start with STRP"
+    (12-17), so setup rewrites what is not STRP.  Missing and unreadable count as not ok."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(4) == b"STRP"
+    except OSError:
+        return False
+
+
 def write_uniform_profile(path, n_layer: int = 40, n_expert: int = 256, *, backend=None, env: dict | None = None, archs=None, calibrated_path: Path | str | None = None) -> None:
     """A uniform expert-cache profile (STRP v1): pairs interleaved across layers, expert-major (every layer's expert 0, then expert 1, ...).  The same bytes as Q4-GGUF's q4g_profile.py (81,944 B at 40 x 256).
     On Intel Arc (`sycl`) or under `STRATA_HALO_Q4=1` on HIP Strix Halo (`gfx1151`), writes the calibrated STRP v1 ranking from `terminal/data/qwen4_strp_ranks.bin` (falling back to the uniform profile if absent)."""

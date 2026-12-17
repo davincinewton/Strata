@@ -12884,7 +12884,9 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         say("  " + qwen4_family.LOOP_MTP_NOTE + " Turn Loop off to get it back.")
     ok("pictures: " + (f"on ({mmproj.name})" if mmproj is not None else "off"))
     profile = (folder if (folder / qwen4_family.GGUF_PROFILE_FILE).is_file() else prep) / qwen4_family.GGUF_PROFILE_FILE     # the uniform expert profile the engine wants beside the pack (81,944 B)
-    if not profile.is_file():
+    # A profile that is not the STRP binary the engine reads is rewritten: a text rank list in place made every
+    # Strata start die at "does not start with STRP" (12-17).  A brand-new install has none and gets one.
+    if not qwen4_family.uniform_profile_ok(profile):
         qwen4_family.write_uniform_profile(profile)
     reader = Path(eng) / VEXE
     if mmproj is not None and not reader.is_file():
@@ -13712,11 +13714,11 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     profile = pack / qwen4_family.GGUF_PROFILE_FILE
     if not profile.is_file():
         qwen4_family.write_uniform_profile(profile)
-    # M3: the source build is the first priority (--build, outside the app): compile engine-poly/ and install it as
-    # the component strata-poly, unless the installed component is already this exact source (build_poly_engine's
-    # stamp - the fork's changes, the routed-expert override above, live only in this tree).  The resolve below then
-    # finds it: the newest version wins, as it finds a fetched component.
-    if getattr(a, "build", False) and not CONTROL:
+    # M3: the source build is the first priority, with or without --build: the fork's changes (the routed-expert
+    # override above) live only in this tree and no feed carries strata-poly, so a brand-new PC has nothing to run
+    # until engine-poly/ is compiled.  build_poly_engine compiles nothing when the installed component is already
+    # this exact source (its stamp).  In the app the component arrives with the install.
+    if not CONTROL:
         build_poly_engine(gpu, hip, cuda_tk, getattr(a, "yes", False), images=vision)
     # the strata-poly component (resolved for the display + the picture reader; the config names the component)
     poly_dir, poly_ver = None, None
@@ -13725,8 +13727,13 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
         found = EC.resolve(shape_engine.root("poly"), component_id="strata-poly", full=False)
         poly_dir, poly_ver = Path(found.exe).parent, found.version
         ok(f"strata-poly engine: {poly_ver} ({found.platform}-{found.backend})")
-    except Exception:                                    # noqa: BLE001 - an uninstalled component is named at the start, not here
-        ok("strata-poly engine: component strata-poly (installed with this setup)")
+    except Exception:                                    # noqa: BLE001 - the reason a build could not run is said below
+        if CONTROL:
+            ok("strata-poly engine: component strata-poly (installed with this setup)")
+        else:
+            fail("strata-poly is not installed on this PC and nothing could be compiled here",
+                 "strata-poly is compiled from engine-poly/ on CUDA cards (a brand-new PC does it during this "
+                 "setup); on an AMD or Mac card pick the Strata engine (STRATA_Q4LITE_ENGINE=strata)")
     args = ["--model", str(shard1), "--max-context", str(ctx), "--kv", kv, "--kv-resident", "32768",
             "--expert-profile", str(profile), "--conversation-cache-mib", "auto"]
     if moe_k is not None:   # the override goes into args directly: server-poly.py passes the config's args verbatim
