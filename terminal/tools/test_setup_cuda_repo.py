@@ -22,6 +22,7 @@ class AptRepo(unittest.TestCase):
     def test_known_and_unknown_distros(self):
         for osr, want in ({"ID": "ubuntu", "VERSION_ID": '"22.04"'}, "ubuntu2204"), \
                           ({"ID": "ubuntu", "VERSION_ID": '"24.04"'}, "ubuntu2404"), \
+                          ({"ID": "ubuntu", "VERSION_ID": '"26.04"'}, "ubuntu2604"), \
                           ({"ID": "debian", "VERSION_ID": '"12"'}, "debian12"), \
                           ({"ID": "debian", "VERSION_ID": '"13"'}, "debian13"), \
                           ({"ID": "debian", "VERSION_ID": '"11"'}, None), \

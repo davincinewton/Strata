@@ -7067,7 +7067,7 @@ def cuda_apt_repo(osr):
     not one setup adds the CUDA keyring for.  Both families publish cuda-keyring and CUDA 13.x."""
     ver = osr.get("VERSION_ID", "").strip('"').replace(".", "")
     repo = {"ubuntu": "ubuntu", "debian": "debian"}.get(osr.get("ID", ""), "") + ver
-    return repo if repo in ("ubuntu2204", "ubuntu2404", "debian12", "debian13") else None
+    return repo if repo in ("ubuntu2204", "ubuntu2404", "ubuntu2604", "debian12", "debian13") else None
 
 
 def install_build_tools(gpu, yes):
@@ -7131,7 +7131,8 @@ def install_build_tools(gpu, yes):
             osr = dict(line.split("=", 1) for line in open("/etc/os-release").read().splitlines() if "=" in line)
             repo = cuda_apt_repo(osr)
             if repo is None:
-                fail("the CUDA Toolkit can be installed automatically on Ubuntu 22.04 / 24.04 and Debian 12 / 13 only",
+                fail("the CUDA Toolkit can be installed automatically on Ubuntu 22.04 / 24.04 / 26.04 and "
+                     "Debian 12 / 13 only",
                      "install it from https://developer.nvidia.com/cuda-downloads, or the wheel (python -m pip "
                      "install nvidia-cuda-nvcc-cu13 into the venv Strata uses), or point STRATA_NVCC at an nvcc; "
                      "then run it again")
@@ -7141,16 +7142,14 @@ def install_build_tools(gpu, yes):
                      f"{'sbsa' if is_arm64() else 'x86_64'}/cuda-keyring_1.1-1_all.deb", deb, "CUDA repository key")
             run(["sudo", "dpkg", "-i", str(deb)])
             run(["sudo", "apt-get", "update"])
-            if repo.startswith("ubuntu"):                  # as before: 13.0, and a failed install stops setup here
-                run(["sudo", "apt-get", "install", "-y", "cuda-toolkit-13-0"])
+            # The oldest 13.x the repo carries: Debian 13 and Ubuntu 26.04 have no cuda-toolkit-13-0 (verified
+            # against NVIDIA's repos 12-17: ubuntu2604 starts at 13-3), and apt stops setup on a missing one.
+            for minor in range(10):
+                if run(["sudo", "apt-get", "install", "-y", f"cuda-toolkit-13-{minor}"], check=False).returncode == 0:
+                    break
             else:
-                # Debian 13's CUDA repo carries no 13.0 package: take the oldest 13.x minor it has
-                for minor in range(10):
-                    if run(["sudo", "apt-get", "install", "-y", f"cuda-toolkit-13-{minor}"], check=False).returncode == 0:
-                        break
-                else:
-                    fail(f"no cuda-toolkit-13-x package could be installed from NVIDIA's {repo} repository",
-                         "install the CUDA Toolkit 13 from https://developer.nvidia.com/cuda-downloads and run it again")
+                fail(f"no cuda-toolkit-13-x package could be installed from NVIDIA's {repo} repository",
+                     "install the CUDA Toolkit 13 from https://developer.nvidia.com/cuda-downloads and run it again")
     nvcc, cuda_v = find_nvcc(below=(13, 0)) if old else find_nvcc()
     if (WIN and find_vcvars(cuda_v) is None) or (not WIN and shutil.which("g++") is None):
         fail("the C++ build tools did not install", "install them by hand (README.md) and run it again")
