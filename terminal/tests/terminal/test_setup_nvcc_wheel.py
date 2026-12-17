@@ -58,5 +58,25 @@ class NvccWheel(unittest.TestCase):
         self.assertEqual([p.name for p in lib.iterdir()], ["libcudart.so", "libcudart.so.13"])
 
 
+class ToolkitWheelRoute(unittest.TestCase):
+    """No toolkit and no apt repo entry (Ubuntu 26.04 and every other distribution): the toolchain comes in as
+    pip wheels in the venv - the user-local way, no sudo (12-17)."""
+
+    def test_no_nvcc_and_no_apt_repo_installs_the_wheels(self):
+        pip_calls, run_calls = [], []
+        with mock.patch.object(setup, "find_nvcc", side_effect=[(None, None), ("/w/nvcc", (13, 0))]), \
+             mock.patch.object(setup, "pip_install", side_effect=lambda pkgs, what: pip_calls.append(list(pkgs))), \
+             mock.patch.object(setup, "ask", return_value="y"), \
+             mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
+             mock.patch.object(setup, "cuda_apt_repo", return_value=None), \
+             mock.patch.object(setup, "run", side_effect=lambda cmd: run_calls.append(cmd)), \
+             mock.patch.object(setup, "say"):
+            nvcc, vcvars = setup.install_build_tools({"index": 0, "arch": 86}, True)
+        self.assertEqual(nvcc, "/w/nvcc")                   # the wheel's nvcc, found by find_nvcc
+        self.assertIsNone(vcvars)                           # Linux: no vcvars
+        self.assertEqual(pip_calls, [setup.CUDA13_NVCC_WHEELS])
+        self.assertEqual(run_calls, [])                       # no sudo, no package manager
+
+
 if __name__ == "__main__":
     unittest.main()

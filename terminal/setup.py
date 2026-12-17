@@ -308,6 +308,10 @@ PREBUILT_TAG_URL = "https://github.com/davincinewton/Strata/releases/download/v{
 PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else "strata-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
+# The CUDA compiler as pip wheels, for a PC with no toolkit and no apt repo entry: the user-local way the toolchain
+# comes in (wheels in the venv, no sudo, any distribution).  13.0.88 matches CUDA_WHEELS' 13.0 libraries and the
+# compiler the ready-made engine is built with (#892: 13.0 is right on every card, RTX 50 included).
+CUDA13_NVCC_WHEELS = ["nvidia-cuda-nvcc==13.0.88", *CUDA_WHEELS]
 MIN_DRIVER = 580                       # CUDA 13.0
 # Older NVIDIA GPUs (experimental): CUDA 13 dropped Pascal (sm_60/61) and Volta (sm_70), so a model whose GPUs include
 # one runs a second engine, built with CUDA 12.9 (-DSTRATA_EXPERIMENTAL_SM60=ON) and kept in its own folder: the
@@ -7067,7 +7071,7 @@ def cuda_apt_repo(osr):
     not one setup adds the CUDA keyring for.  Both families publish cuda-keyring and CUDA 13.x."""
     ver = osr.get("VERSION_ID", "").strip('"').replace(".", "")
     repo = {"ubuntu": "ubuntu", "debian": "debian"}.get(osr.get("ID", ""), "") + ver
-    return repo if repo in ("ubuntu2204", "ubuntu2404", "ubuntu2604", "debian12", "debian13") else None
+    return repo if repo in ("ubuntu2204", "ubuntu2404", "debian12", "debian13") else None
 
 
 def install_build_tools(gpu, yes):
@@ -7131,30 +7135,36 @@ def install_build_tools(gpu, yes):
             osr = dict(line.split("=", 1) for line in open("/etc/os-release").read().splitlines() if "=" in line)
             repo = cuda_apt_repo(osr)
             if repo is None:
-                fail("the CUDA Toolkit can be installed automatically on Ubuntu 22.04 / 24.04 / 26.04 and "
-                     "Debian 12 / 13 only",
-                     "install it from https://developer.nvidia.com/cuda-downloads, or the wheel (python -m pip "
-                     "install nvidia-cuda-nvcc-cu13 into the venv Strata uses), or point STRATA_NVCC at an nvcc; "
-                     "then run it again")
-            deb = Path("/tmp/cuda-keyring.deb")
-            # NVIDIA's arm64 server repository is "sbsa" (a DGX Spark; DGX OS normally has the toolkit already)
-            download(f"https://developer.download.nvidia.com/compute/cuda/repos/{repo}/"
-                     f"{'sbsa' if is_arm64() else 'x86_64'}/cuda-keyring_1.1-1_all.deb", deb, "CUDA repository key")
-            run(["sudo", "dpkg", "-i", str(deb)])
-            run(["sudo", "apt-get", "update"])
-            # The oldest 13.x the repo carries: Debian 13 and Ubuntu 26.04 have no cuda-toolkit-13-0 (verified
-            # against NVIDIA's repos 12-17: ubuntu2604 starts at 13-3), and apt stops setup on a missing one.
-            for minor in range(10):
-                if run(["sudo", "apt-get", "install", "-y", f"cuda-toolkit-13-{minor}"], check=False).returncode == 0:
-                    break
+                # The user-local way the toolchain has always come in: NVIDIA's pip wheels in the venv Strata
+                # already uses - the same mechanism as requirements-build.txt's cmake and ninja and CUDA_WHEELS'
+                # runtime libraries.  No sudo, no system package manager, any distribution (12-17: Ubuntu 26.04
+                # has no apt repo entry, and the wheel toolkit builds here).
+                say("  Installing the CUDA Toolkit as pip wheels into the venv (about 1 GB, no sudo) ...")
+                pip_install(CUDA13_NVCC_WHEELS, "NVIDIA's CUDA compiler and runtime (pip wheels)")
             else:
-                fail(f"no cuda-toolkit-13-x package could be installed from NVIDIA's {repo} repository",
-                     "install the CUDA Toolkit 13 from https://developer.nvidia.com/cuda-downloads and run it again")
+                deb = Path("/tmp/cuda-keyring.deb")
+                # NVIDIA's arm64 server repository is "sbsa" (a DGX Spark; DGX OS normally has the toolkit already)
+                download(f"https://developer.download.nvidia.com/compute/cuda/repos/{repo}/"
+                         f"{'sbsa' if is_arm64() else 'x86_64'}/cuda-keyring_1.1-1_all.deb", deb, "CUDA repository key")
+                run(["sudo", "dpkg", "-i", str(deb)])
+                run(["sudo", "apt-get", "update"])
+                if repo.startswith("ubuntu"):              # as before: 13.0, and a failed install stops setup here
+                    run(["sudo", "apt-get", "install", "-y", "cuda-toolkit-13-0"])
+                else:
+                    # Debian 13's CUDA repo carries no 13.0 package: take the oldest 13.x minor it has
+                    for minor in range(10):
+                        if run(["sudo", "apt-get", "install", "-y", f"cuda-toolkit-13-{minor}"], check=False).returncode == 0:
+                            break
+                    else:
+                        fail(f"no cuda-toolkit-13-x package could be installed from NVIDIA's {repo} repository",
+                             "install the CUDA Toolkit 13 from https://developer.nvidia.com/cuda-downloads and run it again")
     nvcc, cuda_v = find_nvcc(below=(13, 0)) if old else find_nvcc()
     if (WIN and find_vcvars(cuda_v) is None) or (not WIN and shutil.which("g++") is None):
         fail("the C++ build tools did not install", "install them by hand (README.md) and run it again")
     if nvcc is None or cuda_v < need_cuda:
-        fail("the CUDA Toolkit did not install", "install it from https://developer.nvidia.com/cuda-downloads, then run it again")
+        fail("the CUDA Toolkit did not install",
+             "install it from https://developer.nvidia.com/cuda-downloads, or the wheel (python -m pip install "
+             "nvidia-cuda-nvcc==13.0.88), or point STRATA_NVCC at an nvcc; then run it again")
     nvcc, cuda_v = sm120_nvcc(nvcc, cuda_v, archs)
     ok(f"build tools installed (CUDA {cuda_v[0]}.{cuda_v[1]})")
     return nvcc, find_vcvars(cuda_v) if WIN else None

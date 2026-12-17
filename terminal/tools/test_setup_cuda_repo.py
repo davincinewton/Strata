@@ -22,7 +22,6 @@ class AptRepo(unittest.TestCase):
     def test_known_and_unknown_distros(self):
         for osr, want in ({"ID": "ubuntu", "VERSION_ID": '"22.04"'}, "ubuntu2204"), \
                           ({"ID": "ubuntu", "VERSION_ID": '"24.04"'}, "ubuntu2404"), \
-                          ({"ID": "ubuntu", "VERSION_ID": '"26.04"'}, "ubuntu2604"), \
                           ({"ID": "debian", "VERSION_ID": '"12"'}, "debian12"), \
                           ({"ID": "debian", "VERSION_ID": '"13"'}, "debian13"), \
                           ({"ID": "debian", "VERSION_ID": '"11"'}, None), \
@@ -99,17 +98,22 @@ class AptRepo(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 setup.install_build_tools({"arch": "86", "archs": [86]}, True)
 
-    def test_unknown_distro_stops_with_guidance(self):
+    def test_unknown_distro_installs_the_wheels_user_local(self):
+        """No apt repo entry (Fedora, Arch, Ubuntu 26.04 ...): the toolchain comes in as pip wheels in the venv -
+        the user-local way, no sudo, no system package manager (12-17)."""
+        pip_calls = []
         out = io.StringIO()
         with mock.patch.object(setup, "WIN", False), \
-                mock.patch.object(setup, "find_nvcc", return_value=(None, (0, 0))), \
+                mock.patch.object(setup, "find_nvcc", side_effect=[(None, (0, 0)), ("/w/nvcc", (13, 0))]), \
                 mock.patch.object(setup.shutil, "which", lambda n: "/usr/bin/" + n), \
                 mock.patch("builtins.open", mock.mock_open(read_data='ID=fedora\nVERSION_ID="42"\n')), \
+                mock.patch.object(setup, "pip_install", side_effect=lambda pkgs, what: pip_calls.append(list(pkgs))), \
                 mock.patch.object(setup, "download", side_effect=AssertionError("download started")), \
+                mock.patch.object(setup, "run", side_effect=AssertionError("sudo started")), \
                 contextlib.redirect_stdout(out):
-            with self.assertRaises(SystemExit):
-                setup.install_build_tools({"arch": "86", "archs": [86]}, True)
-        self.assertIn("Debian 12 / 13", out.getvalue())
+            nvcc, _vcvars = setup.install_build_tools({"arch": "86", "archs": [86]}, True)
+        self.assertEqual(nvcc, "/w/nvcc")
+        self.assertEqual(pip_calls, [setup.CUDA13_NVCC_WHEELS])
 
 
 if __name__ == "__main__":
