@@ -7335,7 +7335,26 @@ def toolkit_root_defs(nvcc) -> list:
     12.0 (nvidia-cuda-toolkit), the engine was compiled with the 13.0 headers but linked libcudart.so.12 from
     /usr/lib/x86_64-linux-gnu.  The distribution's own nvcc (/usr/bin) keeps CMake's search as before."""
     root = Path(nvcc).resolve().parent.parent
-    return [] if root == Path("/usr") else [f"-DCUDAToolkit_ROOT={root}"]
+    if root == Path("/usr"):
+        return []
+    _unversioned_sonames(root)
+    return [f"-DCUDAToolkit_ROOT={root}"]
+
+
+def _unversioned_sonames(root: Path) -> None:
+    """Pip wheels ship versioned sonames only (libcudart.so.13) and CMake's FindCUDAToolkit looks for libcudart.so:
+    the unversioned names a toolchain folder carries are linked beside them, once and best effort (12-17: a wheel
+    toolkit configured "Could NOT find CUDAToolkit (missing: CUDA_CUDART)")."""
+    lib = root / "lib"
+    if not lib.is_dir():
+        return
+    for hit in sorted(lib.glob("*.so.*")):
+        plain = lib / (hit.name.split(".so.")[0] + ".so")
+        if not plain.exists():
+            try:
+                plain.symlink_to(hit.name)
+            except OSError:
+                pass
 
 
 def engine_defs(archs, toolkit=13) -> list:

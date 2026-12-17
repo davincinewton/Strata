@@ -45,6 +45,18 @@ class NvccWheel(unittest.TestCase):
         with mock.patch.object(sys, "path", [str(self.sp)]):
             self.assertEqual(setup.find_nvcc(below=(13, 0)), (None, None))
 
+    def test_the_wheel_root_gets_the_unversioned_sonames_cmake_looks_for(self):
+        """Pip wheels ship libcudart.so.13 only; CMake's FindCUDAToolkit wants libcudart.so (12-17)."""
+        nvcc = self.wheel("cu13", "13.5")
+        lib = self.sp / "nvidia" / "cu13" / "lib"
+        lib.mkdir(parents=True)
+        (lib / "libcudart.so.13").write_bytes(b"")
+        defs = setup.toolkit_root_defs(nvcc)
+        self.assertEqual(defs, [f"-DCUDAToolkit_ROOT={self.sp / 'nvidia' / 'cu13'}"])
+        self.assertTrue((lib / "libcudart.so").is_symlink())
+        setup.toolkit_root_defs(nvcc)                       # once: the second call changes nothing
+        self.assertEqual([p.name for p in lib.iterdir()], ["libcudart.so", "libcudart.so.13"])
+
 
 if __name__ == "__main__":
     unittest.main()
