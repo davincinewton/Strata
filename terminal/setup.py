@@ -2836,6 +2836,11 @@ def find_nvcc(below=None):
     else:
         cands += [str(p / "bin" / "nvcc") for p in sorted(Path("/usr/local").glob("cuda*"), reverse=True)]
         cands += [str(p / "bin" / "nvcc") for p in sorted(Path("/opt").glob("cuda*"), reverse=True)]   # Arch (#46)
+        # The toolkit as pip wheels (nvidia-cuda-nvcc-cu13 and friends), in the running interpreter's own
+        # site-packages - where cuda_lib_dirs already finds the runtime libraries (12-17: a PC whose toolkit is
+        # the wheel was asked to install one from NVIDIA).
+        for sp in {Path(p) for p in sys.path if p.endswith("site-packages")}:
+            cands += [str(x / "nvcc") for x in sorted(sp.glob("nvidia/cu*/bin"), reverse=True)]
     best = (None, None)
     for c in dict.fromkeys(cands):                     # every toolkit found; the newest wins
         if c and Path(c).exists():
@@ -7127,7 +7132,9 @@ def install_build_tools(gpu, yes):
             repo = cuda_apt_repo(osr)
             if repo is None:
                 fail("the CUDA Toolkit can be installed automatically on Ubuntu 22.04 / 24.04 and Debian 12 / 13 only",
-                     "install it from https://developer.nvidia.com/cuda-downloads and run it again")
+                     "install it from https://developer.nvidia.com/cuda-downloads, or the wheel (python -m pip "
+                     "install nvidia-cuda-nvcc-cu13 into the venv Strata uses), or point STRATA_NVCC at an nvcc; "
+                     "then run it again")
             deb = Path("/tmp/cuda-keyring.deb")
             # NVIDIA's arm64 server repository is "sbsa" (a DGX Spark; DGX OS normally has the toolkit already)
             download(f"https://developer.download.nvidia.com/compute/cuda/repos/{repo}/"
