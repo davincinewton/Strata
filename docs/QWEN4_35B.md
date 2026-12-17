@@ -465,11 +465,13 @@ first (`strata_control/qwen4_family.py`, `qwen4_engine_choice`):
 
 | The card | Engine |
 | --- | --- |
-| Non-AMD under 12 GiB (`QWEN4_POLY_MIN_VRAM_GB`) | **poly** — chosen, no question |
+| Non-AMD under 10 GiB (`QWEN4_POLY_MIN_VRAM_GB`) | **poly** — chosen, no question |
 | AMD | **strata** — poly's picture reader is a CUDA program (no AMD vision); under 12 GiB the context menu stops at the trained 256K |
-| Non-AMD, 12 GiB and up | asked; **strata** is the default |
+| Non-AMD, 10 GiB and up | asked; **strata** is the default |
 
-`STRATA_Q4LITE_ENGINE=poly|strata` (or the run config's `qwen4_engine`) overrides the card rule.
+`STRATA_Q4LITE_ENGINE=poly|strata` (or the run config's `qwen4_engine`) overrides the card rule. An earlier
+config's answer avoids the question again only on the same main card: a choice made for an 8 GB card does not
+answer for a 12 GB one.
 
 ### Why you might choose each
 

@@ -142,11 +142,14 @@ QWEN4_ENGINES = ("strata", "poly")
 #: beside the Strata engine's config of the same model instead of replacing it (the model files are shared).
 QWEN4_POLY_TAG_SUFFIX = "-poly"
 #: Non-AMD cards below this VRAM go to poly: poly fits 1M context + MTP on an 8 GB card, Strata's prefill
-#: QSA staging does not (the G7 gap).  One named place to change the threshold.
-QWEN4_POLY_MIN_VRAM_GB = 12.0
-#: AMD cards below QWEN4_POLY_MIN_VRAM_GB run Strata with the context capped here: poly has no vision on an
+#: QSA staging does not (the G7 gap).  One named place to change the threshold.  10, not 12 (owner, 2026-12-17):
+#: a 10-12 GB card is asked, it is not a poly card by rule.
+QWEN4_POLY_MIN_VRAM_GB = 10.0
+#: AMD cards below this VRAM run Strata with the context capped here: poly has no vision on an
 #: AMD card (its image encoder is a CUDA program), so AMD stays on Strata, and Strata does not fit a longer
-#: context on a small card, so the context menu stops at the model's trained 256K.
+#: context on a small card, so the context menu stops at the model's trained 256K.  Its own number: the AMD cap
+#: stayed at 12 when the poly floor moved to 10 (QWEN4_POLY_MIN_VRAM_GB).
+QWEN4_AMD_SMALL_VRAM_GB = 12.0
 QWEN4_AMD_SMALL_CTX = 262144
 
 
@@ -154,7 +157,7 @@ def qwen4_engine_choice(vram_gib, amd, *, env=None):
     """The M3 engine rule, with no prompting: `(engine, ctx_cap, decided)`.
 
     * `STRATA_Q4LITE_ENGINE=poly|strata` (env, or the run config's "qwen4_engine") wins;
-    * an AMD card -> "strata" (poly has no vision on AMD); under QWEN4_POLY_MIN_VRAM_GB the context is capped
+    * an AMD card -> "strata" (poly has no vision on AMD); under QWEN4_AMD_SMALL_VRAM_GB the context is capped
       at QWEN4_AMD_SMALL_CTX;
     * a non-AMD card under QWEN4_POLY_MIN_VRAM_GB -> "poly";
     * otherwise `decided` is False and the caller asks (strata default / poly).
@@ -162,12 +165,13 @@ def qwen4_engine_choice(vram_gib, amd, *, env=None):
     import os
     e = (env if env is not None else os.environ).get(QWEN4_ENGINE_ENV)
     small = bool(vram_gib) and float(vram_gib) < QWEN4_POLY_MIN_VRAM_GB
+    amd_small = bool(vram_gib) and float(vram_gib) < QWEN4_AMD_SMALL_VRAM_GB
     if e and str(e).strip().lower() in QWEN4_ENGINES:
         e = str(e).strip().lower()
-        cap = QWEN4_AMD_SMALL_CTX if (e == "strata" and amd and small) else None
+        cap = QWEN4_AMD_SMALL_CTX if (e == "strata" and amd and amd_small) else None
         return e, cap, True
     if amd:
-        return "strata", (QWEN4_AMD_SMALL_CTX if small else None), True
+        return "strata", (QWEN4_AMD_SMALL_CTX if amd_small else None), True
     if small:
         return "poly", None, True
     return None, None, False
