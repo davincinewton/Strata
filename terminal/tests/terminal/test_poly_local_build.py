@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -223,6 +224,71 @@ class PolyVersionReaders(unittest.TestCase):
         self.assertEqual(self.setup.poly_binary_version(exe), "0.1.67")
         (self.src / "none").write_bytes(b"\x7fELF\n")
         self.assertIsNone(self.setup.poly_binary_version(self.src / "none"))
+
+
+class PolyInstallBuildFirst(unittest.TestCase):
+    """install_qwen4_poly's gate: with `--build` outside the app the source build is the first priority (the fork's
+    changes live only in engine-poly/), and in the app (CONTROL) nothing is compiled."""
+
+    def setUp(self):
+        import setup as strata_setup
+        self.setup = strata_setup
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        td = Path(self._tmp.name)
+        (td / "models").mkdir()
+        self.a = types.SimpleNamespace(model=strata_setup.qwen4_family.GGUF_BUILD, context=262144, kv="q8_0",
+                                       yes=True, vision=True, mtp=None, moe_top_k=None,
+                                       moe_topk_norm_calibration=None, no_start=True, build=True,
+                                       host=None, api_key=None, browser=None, gguf_dir=None, _roles=None,
+                                       vram_reserve_mib=None, gpu=None)
+        self.calls: list[str] = []
+
+        def fake_fetch(a, what, folder, own, model, **kw):
+            p = td / f"{what}.gguf"
+            p.write_bytes(b"gguf")
+            return p
+
+        self.patches = [
+            mock.patch.object(strata_setup, "home", return_value=td),
+            mock.patch.object(strata_setup, "CONTROL", False),
+            mock.patch.object(strata_setup, "qwen4_vision_wanted", return_value=True),
+            mock.patch.object(strata_setup, "moe_override_choice", return_value=(None, None)),
+            mock.patch.object(strata_setup.qwen4_fit, "contexts_for", return_value=[262144]),
+            mock.patch.object(strata_setup.qwen4_fit, "max_context_for", return_value=262144),
+            mock.patch.object(strata_setup, "run_tag", return_value="qwen4-35b-a3b-ud"),
+            mock.patch.object(strata_setup, "qwen4_folder", return_value=td / "models"),
+            mock.patch.object(strata_setup, "data_folder_for", return_value=(td, td)),
+            mock.patch.object(strata_setup, "qwen4_gguf_fetch", side_effect=fake_fetch),
+            mock.patch.object(strata_setup.qwen4_family, "write_uniform_profile", lambda *a, **kw: None),
+            mock.patch.object(strata_setup, "run", lambda *a, **kw: None),
+            mock.patch.object(strata_setup, "build_poly_engine",
+                              side_effect=lambda *a, **kw: self.calls.append("build") or td),
+            mock.patch.object(strata_setup, "write_setup_config", lambda *a, **kw: self.calls.append("config")),
+            mock.patch.object(strata_setup, "write_run_script", lambda *a, **kw: td / "run.sh"),
+        ]
+        for p in self.patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def install(self):
+        return self.setup.install_qwen4_poly(self.a, "qwen4", {"arch": "qwen4exp_q4_lite"}, {"index": 0, "arch": 86},
+                                             False, False, 13, 8099, None, vram_gib=8, ram_gib=91,
+                                             unified=False, backend="cuda")
+
+    def test_build_compiles_the_engine_before_writing_the_config(self):
+        self.assertEqual(self.install(), 0)
+        self.assertEqual(self.calls, ["build", "config"])          # the source build is the first priority
+
+    def test_without_build_the_installed_component_is_used(self):
+        self.a.build = False
+        self.assertEqual(self.install(), 0)
+        self.assertEqual(self.calls, ["config"])
+
+    def test_in_the_app_nothing_is_compiled(self):
+        with mock.patch.object(self.setup, "CONTROL", True):
+            self.assertEqual(self.install(), 0)
+        self.assertEqual(self.calls, ["config"])                   # the config is written; the engine is not compiled
 
 
 if __name__ == "__main__":

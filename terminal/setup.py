@@ -13671,7 +13671,7 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     ok(f"KV cache: {kv}")
     # M3: the opt-in routed-expert override (#9554).  moe_override_choice asks (or reads --moe-top-k / --moe-topk-norm-
     # calibration); with an override the owner chooses whether the embedded MTP runs at that width too — poly allows it
-    # (the session width carries to the drafter), unlike the Strata engine, which refuses the pair.
+    # (the session width carries to the drafter), as the Strata engine now does too (qwen4_mtp_after_override asks).
     moe_k, moe_cal = moe_override_choice(a)
     mtp_off = str(getattr(a, "mtp", "") or "").lower() == "off"
     if moe_k is not None:
