@@ -10580,33 +10580,43 @@ def _poly_installed_folder(base: Path, exclude: Path) -> Path | None:
 
 
 def shape_engine_step(a, gpu, vision, *, hip: bool = False, cuda_tk=None):
-    """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py). That engine is a
-    separate component next to the Strata engine (shape_engine_fetch); with `--build` outside CONTROL mode, or when none of it is
-    in place (no download is hosted for a shape), compiles `strata-hy4` / `strata-inkling` locally (#6588), and for
-    Qwen4-35B-A3B the `strata` program at the q4_lite geometry plus the CPU image reader (Q4_LITE_SHAPE: the GGUF engine; no second program)."""
+    """Step 4 for a model that runs on the engine of its own shape (a Qwen4 model whose geometry is not Flash-Next's: strata_control/shape_engine.py).
+    A source checkout compiles that engine from this source - always, with or without --build: the engine of this code base
+    is the one its CMakeLists version and sources build, and no built engine is hosted to fetch over it; build_shape_engine's
+    own stamp (version, source hash, cards) skips the compile when nothing changed (#6588).  For Qwen4-35B-A3B that is the
+    `strata` program at the q4_lite geometry plus the CPU image reader (Q4_LITE_SHAPE: the GGUF engine; no second program).
+    The app (CONTROL), a Mac and Intel Arc (--backend sycl) keep the component path (shape_engine_fetch): their
+    engines arrive through the signed feed (the app's components with its install), and the shape build has no branch
+    for them."""
     shape = SHAPE_ENGINE["shape"]
     llama = llama_cpp_if_here()
     from strata_control import shape_engine
-    # No download is hosted for a shape engine: when none is in place, compiling this source is the first choice
-    # even without --build (the owner, 2026-12-17).  --build compiles regardless of what is in place; a build that
-    # cannot run here (no toolchain) falls back to the fetch unless --build asked for the compile.  A Mac is not
-    # compiled for q4_lite here (no Metal branch in that build): it fetches like before.
-    build = getattr(a, "build", False) or (not CONTROL and sys.platform != "darwin" and not shape_engine.installed(shape))
-    if build and not CONTROL:
+    # Intel Arc has no branch in the shape build (no SYCL engine here): it keeps the component path, as the app and a
+    # Mac do.  NVIDIA and AMD (the paths this rule is for) build from this source, always.
+    if not CONTROL and sys.platform != "darwin" and str(getattr(a, "backend", None) or "").lower() != "sycl":
+        # A component folder of another version (one fetched earlier, updated since) says nothing about this source
+        # tree: the engine in place is the local build's, and its BUILD.json stamp is the only record of it.  A build
+        # that cannot run here stops setup with its own guidance; STRATA_ALLOW_NO_ENGINE=1 keeps the model-only install
+        # (the files are downloaded and prepared, the engine is set up later).
+        eng = None
         if shape in (shape_engine.HY4_SHAPE, shape_engine.INKLING_SHAPE, shape_engine.LING32_SHAPE, shape_engine.Q4_LITE_SHAPE):
             try:
                 eng = build_shape_engine(shape, gpu, hip, cuda_tk, getattr(a, "yes", False), images=getattr(a, "_qwen4_images", True))
             except SystemExit:
-                if getattr(a, "build", False):
+                if os.environ.get("STRATA_ALLOW_NO_ENGINE") != "1":
                     raise
-                eng = None
-                warn("the local build of this engine could not run here; fetching the component instead")
-            if eng is not None:
-                exe_path = eng / shape_engine.exe_name(shape)
-                SHAPE_ENGINE["local_exe"] = str(exe_path)
-                meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
-                lib_dirs = meta.get("lib_dirs") or (cuda_lib_dirs(cuda_tk) if (not hip and not sys.platform == "darwin") else [])
-                return llama, eng, meta, lib_dirs, gpu, "none"
+        if eng is not None:
+            exe_path = eng / shape_engine.exe_name(shape)
+            SHAPE_ENGINE["local_exe"] = str(exe_path)
+            meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+            lib_dirs = meta.get("lib_dirs") or (cuda_lib_dirs(cuda_tk) if not hip else [])
+            return llama, eng, meta, lib_dirs, gpu, "none"
+        if os.environ.get("STRATA_ALLOW_NO_ENGINE") == "1":
+            warn("no engine was built and none is fetched: the model is prepared without it (STRATA_ALLOW_NO_ENGINE)")
+            return llama, home() / "engine", {"version": "99.0.0", "source": "local", "component": "missing"}, [], gpu, "none"
+        fail(f"the {shape} engine cannot be compiled from this checkout",
+             "the engine of a source checkout is built from engine/ (the step above names what is missing: a compiler, "
+             "the CUDA toolkit or ROCm); there is no hosted engine to fetch instead")
     found = shape_engine_fetch(a)
     if found is None:
         return llama, home() / "engine", {"version": "99.0.0", "source": "local", "component": "missing"}, [], gpu, "none"

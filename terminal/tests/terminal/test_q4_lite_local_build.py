@@ -1,8 +1,10 @@
-"""Qwen4-35B-A3B's `--build` compiles the q4_lite engine locally instead of fetching the component.
+"""Qwen4-35B-A3B's engine is compiled from this source in a checkout, never fetched.
 
 What these tests pin:
-  * shape_engine_step with `--build` builds the q4_lite shape locally (build_shape_engine is called with that shape,
-    nothing is fetched) and the local binary becomes the run config's exe;
+  * a source checkout compiles the q4_lite shape locally with or without `--build`, even when the component folder
+    holds one (a component of another version says nothing about this source tree), and nothing is fetched;
+  * a build that cannot run here stops setup, unless STRATA_ALLOW_NO_ENGINE=1 keeps the model-only install;
+  * a Mac (the q4_lite build has no Metal branch) keeps the component path;
   * build_shape_engine configures CMake with -DSTRATA_GEOMETRY=q4_lite and the CUDA backend, builds the `strata`
     target, and installs the binary + BUILD.json into engine-q4_lite/;
   * on an AMD card (hip=True) the HIP toolchain is configured as build_engine_hip configures it: rocm_root (the
@@ -82,38 +84,61 @@ class ShapeEngineStepBuildsQ4Lite(unittest.TestCase):
                 self.assertEqual(eng, eng_dir)
             strata_setup.SHAPE_ENGINE.clear()
 
-    def test_an_installed_engine_is_not_recompiled(self):
+    def test_an_installed_component_does_not_replace_the_local_build(self):
+        """No built engine is hosted, and a component of another version says nothing about this source tree: a
+        checkout compiles its own engine (--build or not) even when the component folder holds one."""
         import setup as strata_setup
         from strata_control import shape_engine as SE
+
+        with tempfile.TemporaryDirectory() as td:
+            eng_dir = Path(td) / "engine-q4_lite"
+            eng_dir.mkdir(parents=True)
+            (eng_dir / EXE).write_bytes(b"ELF")
+            (eng_dir / "BUILD.json").write_text(
+                json.dumps({"version": "local", "backend": "cuda", "source": "local", "shape": "q4_lite", "entrypoint": EXE}),
+                encoding="utf-8")
+            strata_setup.SHAPE_ENGINE.clear()
+            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
+            a = SimpleNamespace(build=False, yes=True)
+            with mock.patch.object(strata_setup, "CONTROL", False), \
+                 mock.patch.object(SE, "installed", return_value=[SimpleNamespace(version="0.1.83")]), \
+                 mock.patch.object(strata_setup, "build_shape_engine", return_value=eng_dir) as bmock, \
+                 mock.patch.object(strata_setup, "shape_engine_fetch", side_effect=AssertionError("must not fetch")), \
+                 mock.patch.object(strata_setup, "cuda_lib_dirs", return_value=[]):
+                _llama, eng, _meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
+                self.assertTrue(bmock.called)                          # the component is there: the build path still runs
+                self.assertEqual(eng, eng_dir)                         # and its stamp decides: skip the compile or run it
+            strata_setup.SHAPE_ENGINE.clear()
+
+    def test_a_build_that_cannot_run_stops_setup(self):
+        """There is no hosted engine to fall back to: a build that cannot run here ends the run with its guidance."""
+        import setup as strata_setup
 
         with tempfile.TemporaryDirectory() as td:
             strata_setup.SHAPE_ENGINE.clear()
             strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
             a = SimpleNamespace(build=False, yes=True)
             with mock.patch.object(strata_setup, "CONTROL", False), \
-                 mock.patch.object(SE, "installed", return_value=[SimpleNamespace(version="0.1.81")]), \
-                 mock.patch.object(strata_setup, "build_shape_engine", side_effect=AssertionError("must not build")), \
-                 mock.patch.object(strata_setup, "shape_engine_fetch", return_value=None) as fmock:
-                _llama, _eng, meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
-                self.assertTrue(fmock.called)
-                self.assertEqual(meta["component"], "missing")
-            strata_setup.SHAPE_ENGINE.clear()
-
-    def test_a_build_that_cannot_run_falls_back_to_the_fetch(self):
-        import setup as strata_setup
-        from strata_control import shape_engine as SE
-
-        with tempfile.TemporaryDirectory() as td:
-            strata_setup.SHAPE_ENGINE.clear()
-            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
-            a = SimpleNamespace(build=False, yes=True)
-            with mock.patch.object(strata_setup, "CONTROL", False), \
-                 mock.patch.object(SE, "installed", return_value=[]), \
                  mock.patch.object(strata_setup, "build_shape_engine", side_effect=SystemExit(1)), \
-                 mock.patch.object(strata_setup, "shape_engine_fetch", return_value=None) as fmock, \
-                 mock.patch.object(strata_setup, "say"):
+                 mock.patch.object(strata_setup, "shape_engine_fetch", side_effect=AssertionError("must not fetch")):
+                with self.assertRaises(SystemExit):
+                    strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
+            strata_setup.SHAPE_ENGINE.clear()
+
+    def test_allow_no_engine_keeps_the_model_only_install(self):
+        """STRATA_ALLOW_NO_ENGINE=1: the model is downloaded and prepared without the engine, set up later."""
+        import setup as strata_setup
+
+        with tempfile.TemporaryDirectory() as td:
+            strata_setup.SHAPE_ENGINE.clear()
+            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
+            a = SimpleNamespace(build=False, yes=True)
+            with mock.patch.object(strata_setup, "CONTROL", False), \
+                 mock.patch.object(strata_setup, "build_shape_engine", side_effect=SystemExit(1)), \
+                 mock.patch.object(strata_setup, "shape_engine_fetch", side_effect=AssertionError("must not fetch")), \
+                 mock.patch.dict(os.environ, {"STRATA_ALLOW_NO_ENGINE": "1"}), \
+                 mock.patch.object(strata_setup, "warn"):
                 _llama, _eng, meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
-                self.assertTrue(fmock.called)
                 self.assertEqual(meta["component"], "missing")
             strata_setup.SHAPE_ENGINE.clear()
 
@@ -129,6 +154,22 @@ class ShapeEngineStepBuildsQ4Lite(unittest.TestCase):
             with mock.patch.object(strata_setup, "CONTROL", False), \
                  mock.patch.object(strata_setup.sys, "platform", "darwin"), \
                  mock.patch.object(SE, "installed", return_value=[]), \
+                 mock.patch.object(strata_setup, "build_shape_engine", side_effect=AssertionError("must not build")), \
+                 mock.patch.object(strata_setup, "shape_engine_fetch", return_value=None) as fmock:
+                _llama, _eng, meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
+                self.assertTrue(fmock.called)
+                self.assertEqual(meta["component"], "missing")
+            strata_setup.SHAPE_ENGINE.clear()
+
+    def test_intel_arc_keeps_the_component_path(self):
+        """--backend sycl has no branch in the shape build: the component path stays, --build or not."""
+        import setup as strata_setup
+
+        with tempfile.TemporaryDirectory() as td:
+            strata_setup.SHAPE_ENGINE.clear()
+            strata_setup.SHAPE_ENGINE["shape"] = "q4_lite"
+            a = SimpleNamespace(build=False, yes=True, backend="sycl")
+            with mock.patch.object(strata_setup, "CONTROL", False), \
                  mock.patch.object(strata_setup, "build_shape_engine", side_effect=AssertionError("must not build")), \
                  mock.patch.object(strata_setup, "shape_engine_fetch", return_value=None) as fmock:
                 _llama, _eng, meta, _libs, _gpu, _vis = strata_setup.shape_engine_step(a, {"index": 0}, "none", hip=False)
