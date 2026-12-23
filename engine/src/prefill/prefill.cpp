@@ -53,6 +53,7 @@
 #include "strata/core/kfd_quiet.hpp"   // LOAD: the first prompt's buffers at init (integrated gfx11, Linux HIP)
 #include "strata/core/rdna23_opt.hpp"
 #include "strata/core/pf_alias.hpp"
+#include "strata/kernels/router_top10.hpp"   // moe_route_calib_active: the decode-time routed-expert override (#9554)
 #if !defined(STRATA_USE_HIP) && !defined(__HIPCC__) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
 #include <cuda_runtime.h>
 #include "strata/core/nv8211.hpp"
