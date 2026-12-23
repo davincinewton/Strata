@@ -34,4 +34,10 @@ void moe_route_calib_set(int k_train, int calib);
 // override apart from a real geometry mismatch.
 bool moe_route_calib_active();
 
+// STRATA_ROUTE_PRIOR=lambda: cache-conditioned top-k routing (arXiv 2412.00099).
+// Selection uses logits[e] + (res_layer[e] >= 0 ? lambda : 0); the weights stay the unbiased softmax
+// renormalised over the picked k.  `res_layer` is the layer's resident table (-1 = not resident).
+void route_prior_topk(const float* logits, const int32_t* res_layer, float lambda, int n_expert, int k,
+                      int32_t* ids, float* weights, int n_tokens, void* stream);
+
 }  // namespace strata::kernels

@@ -1,3 +1,13 @@
+# UNUSED — kept for reference only (fastengine, engine 0.1.89).
+#
+# The standalone `strata-q4-lite` host is no longer built or shipped: setup never
+# builds this target (terminal/setup.py builds the main `strata` at the q4_lite
+# geometry only), and the Qwen4 catalog is Unsloth GGUF builds only.  The tree is
+# retained, as upstream v0.2.37 retained it, because the main engine still links
+# four shared CPU sources from here via engine/cmake/backends/cpu.cmake
+# (q4_moe_cpu.cpp, q4_moe_cpu_rdna23.cpp, q4_moe_cpu_rdna23_avx512.cpp, q4_file.cpp).
+# Do not add features here; change the main engine instead.
+#
 # strata-q4-lite: the Qwen4-35B-A3B (.strata v1.1, Compact / Balanced / Ultra) CUDA engine.  Standalone like src/ling32:
 #
 #   cmake -S engine/src/q4lite -B build-q4lite -DQ4LITE_CUDA_ARCH="86" [-G Ninja]
@@ -134,6 +144,7 @@ if(Q4LITE_HIP)
   set(_q4_rt q4lite_hip_rt)
 else()
   set(CMAKE_CUDA_ARCHITECTURES ${Q4LITE_CUDA_ARCH})
+  add_compile_definitions(STRATA_RTX30_CUDA=1)   # the RTX 30 code of the shared sources is fenced by it (CUDA builds only)
   set(CMAKE_CUDA_STANDARD 17)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
@@ -148,6 +159,7 @@ add_library(q4lite_gpu STATIC
   q4_model.cu q4_glue.cu q4_gemv.cu q4_hc.cu q4_router.cu q4_moe.cu q4_loop.cu q4_engine.cu q4_mtp.cu q4_spec.cu q4_tier.cu q4_rdna23.cu q4_specmoeoff.cu
   q4_vhead_bw.cu q4_lru_bw.cu q4_prefill_bw.cu q4_qsa_bw.cu q4_qsa_tc_bw.cu q4_sealkv_bw.cu q4_mtp_bw.cu q4_tree_bw.cu q4_batch_bw.cu
   q4_verify_bw.cu q4_dflash2_bw.cu
+  q4_verify_r9700.cu q4_vhead_r9700.cu q4_qsa_r9700.cu
   # Q4-ELASTIC: the experts and the KV pools in virtual memory (core/vmm.hpp)
   q4_elastic.cu q4_kv_elastic.cu ${engine_root}/src/core/vmm.cpp)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/q4_mixers_fn.cu")
@@ -235,6 +247,11 @@ add_executable(q4_specmoeoff_cpu_test ${engine_root}/tests/q4lite/q4_specmoeoff_
 target_include_directories(q4_specmoeoff_cpu_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(q4_specmoeoff_cpu_test PRIVATE q4lite_core)
 add_test(NAME q4_specmoeoff_cpu_test COMMAND q4_specmoeoff_cpu_test)
+
+# scratch invalidation for graph windows (header only, no GPU)
+add_executable(q4_graph_epoch_test ${engine_root}/tests/q4lite/q4_graph_epoch_test.cpp)
+target_include_directories(q4_graph_epoch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME q4_graph_epoch_test COMMAND q4_graph_epoch_test)
 
 # the CUDA reserve of a start with the MTP drafter follows the chunk and the context (header only, no GPU)
 add_executable(q4_mtp_reserve_test ${engine_root}/tests/q4lite/q4_mtp_reserve_test.cpp)
