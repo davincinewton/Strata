@@ -61,7 +61,7 @@ class BuildPolyEngine(unittest.TestCase):
             if any(str(x) == "--build" for x in cmd):     # the engine compile: the binary appears where CMake leaves it
                 d = self.src / "build-poly"
                 d.mkdir(parents=True, exist_ok=True)
-                (d / "strata-poly").write_bytes(b"\x7fELF fake engine=0.1.67\n")
+                (d / "strata-poly").write_bytes(b"\x7fELF fake engine=0.1.67 --moe-top-k --moe-topk-norm-calibration\n")
 
         def fake_cmake_build(csrc, bdir, target, defs, vcvars, bat_name):
             if target == "strata-vision":                 # the CPU image reader's compile
@@ -119,6 +119,7 @@ class BuildPolyEngine(unittest.TestCase):
         self.assertEqual(meta["entrypoint"], "strata-poly")
         self.assertEqual(meta["src"], "fake-src-hash")
         self.assertEqual(meta["backend"], "cuda")
+        self.assertIs(meta["moe_top_k"], True)                             # the routed-expert override (#9554) is in this build
         self.assertIn("archs", meta)
         manifest = json.loads((eng / self.ec.MANIFEST).read_text(encoding="utf-8"))
         self.assertEqual((manifest["id"], manifest["name"], manifest["shape"]), ("strata-poly", "strata-poly", "poly"))
@@ -145,6 +146,13 @@ class BuildPolyEngine(unittest.TestCase):
         self.assertEqual(len(self.run_calls), 4)                            # configure + build ran again
         self.assertTrue((self.folder("0.1.81") / "strata-poly").is_file())
         self.assertTrue((eng / "strata-poly").is_file())
+
+    def test_a_binary_without_moe_top_k_is_rebuilt_even_when_the_stamp_matches(self):
+        eng = self.build()
+        runs = len(self.run_calls)
+        (eng / "strata-poly").write_bytes(b"\x7fELF fake engine=0.1.67\n")  # a binary from before #9554, beside a matching stamp
+        self.build()
+        self.assertEqual(len(self.run_calls), runs + 2)                     # configure + build ran again: the probe caught it
 
     def test_a_changed_source_hash_recompiles(self):
         self.build()
@@ -299,6 +307,18 @@ class PolyInstallBuildFirst(unittest.TestCase):
         with mock.patch.object(self.setup, "CONTROL", True):
             self.assertEqual(self.install(), 0)
         self.assertEqual(self.calls, ["config"])                   # the config is written; the engine is not compiled
+
+    def test_hip_with_the_override_fails_plainly_instead_of_writing_a_config(self):
+        """strata-poly is compiled from source on CUDA cards only: on AMD with --moe-top-k selected, the
+        installed component may predate the override, so setup stops rather than writing a config whose
+        engine would refuse the flag at start."""
+        with mock.patch.object(self.setup, "moe_override_choice", return_value=(16, "token_alpha")), \
+             mock.patch.object(self.setup, "build_poly_engine", return_value=None):
+            with self.assertRaises(SystemExit):
+                self.setup.install_qwen4_poly(self.a, "qwen4", {"arch": "qwen4exp_q4_lite"},
+                                              {"index": 0, "arch": "gfx1100"}, True, False, None, 8099, None,
+                                              vram_gib=8, ram_gib=91, unified=False, backend="hip")
+        self.assertEqual(self.calls, [])                           # no build, no config
 
 
 class ProfileMagic(unittest.TestCase):

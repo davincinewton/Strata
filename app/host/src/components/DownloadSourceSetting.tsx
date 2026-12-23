@@ -24,7 +24,7 @@ export function DownloadSourceSetting() {
     finally { setPending(false); }
   }
   return <span className="stack stack--sm">
-    <Select ariaLabel={tr('Download source')} value={state?.source ?? 'auto'} disabled={!state || pending} options={(state?.choices ?? ['auto', 'huggingface', 'modelscope']).map(value => ({ value, label: WORDS[value] ?? value }))} onChange={value => void pick(value)}/>
+    <Select ariaLabel={tr('Download source')} value={state?.source ?? 'huggingface'} disabled={!state || pending} options={(state?.choices ?? ['auto', 'huggingface', 'modelscope']).map(value => ({ value, label: WORDS[value] ?? value }))} onChange={value => void pick(value)}/>
     {error ? <span className="small inline-error" role="alert">{error}</span> : null}
   </span>;
 }

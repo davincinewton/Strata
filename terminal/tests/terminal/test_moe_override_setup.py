@@ -6,8 +6,9 @@ What these tests pin:
     (the default path is unchanged);
   * a first install writes them into the config's args and user_args; a setup run again keeps them, a new value replaces
     the earlier one, and an explicit "none" turns a kept calibration off;
-  * moe_override_choice: a word on the command line wins, --yes keeps it off, otherwise the run is asked - the width
-    (1-16, default 16) and the calibration (token_alpha, default) - and the answers are what setup writes.
+  * moe_override_choice: a word on the command line wins, --yes takes the default (12, token_alpha), otherwise the
+    run is asked - the width (1-16, default 12) and the calibration (token_alpha, default) - and the answers are
+    what setup writes; an explicit "no" turns it off.
 """
 from __future__ import annotations
 
@@ -119,11 +120,12 @@ class MoeOverrideChoice(unittest.TestCase):
             self.assertEqual(setup.moe_override_choice(a), (8, "none"))
         amock.assert_not_called()
 
-    def test_yes_keeps_it_off_and_asks_nothing(self):
+    def test_yes_takes_the_default_and_asks_nothing(self):
         a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=True)
         with mock.patch.object(setup, "ask", side_effect=AssertionError("must not ask")), \
              mock.patch.object(setup, "say"):
-            self.assertEqual(setup.moe_override_choice(a), (None, None))
+            self.assertEqual(setup.moe_override_choice(a), (setup.MOE_TOP_K_DEFAULT, setup.MOE_NORM_CAL_DEFAULT))
+            self.assertEqual((setup.MOE_TOP_K_DEFAULT, setup.MOE_NORM_CAL_DEFAULT), (12, "token_alpha"))
 
     def test_saying_no_writes_nothing(self):
         a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=False)
@@ -140,12 +142,13 @@ class MoeOverrideChoice(unittest.TestCase):
         self.assertEqual(amock.call_args_list[0].args[0], "Use the routed-expert override?")
         self.assertEqual(amock.call_count, 3)
 
-    def test_the_defaults_are_the_width_and_calibration_the_feature_was_tested_with(self):
+    def test_the_defaults_are_12_and_token_alpha(self):
         a = types.SimpleNamespace(moe_top_k=None, moe_topk_norm_calibration=None, yes=False)
-        with mock.patch.object(setup, "ask", side_effect=["y", "16", "token_alpha"]) as amock, \
+        with mock.patch.object(setup, "ask", side_effect=["y", "12", "token_alpha"]) as amock, \
              mock.patch.object(setup, "say"):
-            self.assertEqual(setup.moe_override_choice(a), (16, "token_alpha"))
-        self.assertEqual(amock.call_args_list[1].args[2], "16")            # Enter on the width: 16
+            self.assertEqual(setup.moe_override_choice(a), (12, "token_alpha"))
+        self.assertEqual(amock.call_args_list[0].args[2], "y")             # Enter on the question: on
+        self.assertEqual(amock.call_args_list[1].args[2], "12")            # Enter on the width: 12
         self.assertEqual(amock.call_args_list[2].args[2], "token_alpha")   # Enter on the calibration: token_alpha
 
 
@@ -192,6 +195,28 @@ class MtpAfterOverride(unittest.TestCase):
     def test_an_explicit_mtp_off_stays_off(self):
         a = types.SimpleNamespace(moe_top_k=16, mtp="off")
         self.assertEqual(setup.qwen4_mtp_after_override(a, "off"), "off")
+
+
+class ChoicesFromConfigMoe(unittest.TestCase):
+    """An adopted copy (setup with no flags in a new folder) is set up like the earlier install: the
+    routed-expert override of its config is carried, or a --yes adoption would silently lose it."""
+
+    def choices(self, args):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "strata-qwen4-35b-a3b-ud-q4_k_xl.json"
+        path.write_text(json.dumps({"args": args, "arch": "qwen4exp_q4_lite"}), encoding="utf-8")
+        return setup.choices_from_config(path)
+
+    def test_the_override_is_read_back_from_the_config(self):
+        ch = self.choices(["--model", "x", "--moe-top-k", "16", "--moe-topk-norm-calibration", "token_alpha"])
+        self.assertEqual(ch["moe_top_k"], 16)
+        self.assertEqual(ch["moe_topk_norm_calibration"], "token_alpha")
+
+    def test_no_override_reads_as_none(self):
+        ch = self.choices(["--model", "x"])
+        self.assertIsNone(ch["moe_top_k"])
+        self.assertIsNone(ch["moe_topk_norm_calibration"])
 
 
 class TrainedTopK(unittest.TestCase):

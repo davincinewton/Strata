@@ -139,10 +139,10 @@ export function createNativeControl({directory,requests=()=>[],changed=()=>{},sp
   return modelPort();
  }
  /* "Download source" (A20): where a file comes from when Hugging Face and ModelScope hold the same pinned bytes. Control reads download-source.json beside the settings file it is given
-    (setup.py source_home(); tools/download_source.py is the one place that knows the format): {"download_source": "auto" | "huggingface" | "modelscope"}; nothing saved = auto. */
+    (setup.py source_home(); tools/download_source.py is the one place that knows the format): {"download_source": "auto" | "huggingface" | "modelscope"}; nothing saved = huggingface. */
  const DOWNLOAD_SOURCES=['auto','huggingface','modelscope'];
  const downloadSourceFile=()=>join(dirname(controlSettingsFile()),'download-source.json');
- function downloadSource(){const saved=String(readJson(downloadSourceFile(),{}).download_source??'').trim().toLowerCase();return {source:DOWNLOAD_SOURCES.includes(saved)?saved:'auto',choices:[...DOWNLOAD_SOURCES]};}
+ function downloadSource(){const saved=String(readJson(downloadSourceFile(),{}).download_source??'').trim().toLowerCase();return {source:DOWNLOAD_SOURCES.includes(saved)?saved:'huggingface',choices:[...DOWNLOAD_SOURCES]};}
  function saveDownloadSource(value){const word={hf:'huggingface',ms:'modelscope'}[String(value??'').trim().toLowerCase()]??String(value??'').trim().toLowerCase();if(!DOWNLOAD_SOURCES.includes(word))throw new Error('Choose Automatic, Hugging Face or ModelScope.');const file=downloadSourceFile(),temp=file+'.tmp';mkdirSync(dirname(file),{recursive:true});writeFileSync(temp,JSON.stringify({download_source:word}),{mode:0o600});renameSync(temp,file);return downloadSource();}
  /* --prompt-cache-spread (#6469): keeps checkpoints geometrically spaced back through long agent chats so compaction resumes near the cut instead of re-reading from the system prompt. On by default in the packaged desktop app for Flash-Next/Gyro models. */
  function promptCacheSpread(){

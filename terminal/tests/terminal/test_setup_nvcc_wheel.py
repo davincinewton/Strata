@@ -65,6 +65,7 @@ class ToolkitWheelRoute(unittest.TestCase):
     def test_no_nvcc_and_no_apt_repo_installs_the_wheels(self):
         pip_calls, run_calls = [], []
         with mock.patch.object(setup, "find_nvcc", side_effect=[(None, None), ("/w/nvcc", (13, 0))]), \
+             mock.patch.object(setup, "host_glibc_version", return_value=(2, 39)), \
              mock.patch.object(setup, "pip_install", side_effect=lambda pkgs, what: pip_calls.append(list(pkgs))), \
              mock.patch.object(setup, "ask", return_value="y"), \
              mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
@@ -76,6 +77,34 @@ class ToolkitWheelRoute(unittest.TestCase):
         self.assertIsNone(vcvars)                           # Linux: no vcvars
         self.assertEqual(pip_calls, [setup.CUDA13_NVCC_WHEELS])
         self.assertEqual(run_calls, [])                       # no sudo, no package manager
+
+    def test_a_glibc_2_42_host_upgrades_a_present_cuda_13_0(self):
+        """Ubuntu 26.04's glibc 2.43: CUDA 13.0/13.1 declare rsqrt/rsqrtf without noexcept, which the
+        newer glibc headers reject in compiler identification, so the wheel set is installed again,
+        upgrading nvcc to 13.2.86 (whose _NV_RSQRT_SPECIFIER matches glibc >= 2.42)."""
+        pip_calls, run_calls = [], []
+        with mock.patch.object(setup, "find_nvcc", side_effect=[("/w/nvcc", (13, 0)), ("/w/nvcc", (13, 2))]), \
+             mock.patch.object(setup, "host_glibc_version", return_value=(2, 43)), \
+             mock.patch.object(setup, "pip_install", side_effect=lambda pkgs, what: pip_calls.append(list(pkgs))), \
+             mock.patch.object(setup, "ask", return_value="y"), \
+             mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
+             mock.patch.object(setup, "cuda_apt_repo", return_value=None), \
+             mock.patch.object(setup, "run", side_effect=lambda cmd, **kw: run_calls.append(cmd)), \
+             mock.patch.object(setup, "say"):
+            nvcc, _vcvars = setup.install_build_tools({"index": 0, "arch": 86}, True)
+        self.assertEqual(pip_calls, [setup.CUDA13_NVCC_WHEELS])
+        self.assertEqual(run_calls, [])                       # the wheel upgrade: no sudo
+
+    def test_an_older_glibc_host_keeps_a_present_cuda_13_0(self):
+        pip_calls = []
+        with mock.patch.object(setup, "find_nvcc", return_value=("/w/nvcc", (13, 0))), \
+             mock.patch.object(setup, "host_glibc_version", return_value=(2, 39)), \
+             mock.patch.object(setup, "pip_install", side_effect=lambda pkgs, what: pip_calls.append(list(pkgs))), \
+             mock.patch.object(setup.shutil, "which", return_value="/usr/bin/g++"), \
+             mock.patch.object(setup, "say"):
+            nvcc, _vcvars = setup.install_build_tools({"index": 0, "arch": 86}, True)
+        self.assertEqual(nvcc, "/w/nvcc")
+        self.assertEqual(pip_calls, [])                       # present and enough: nothing installed
 
 
 if __name__ == "__main__":

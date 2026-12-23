@@ -283,8 +283,9 @@ class SetupWritesTheProgram(unittest.TestCase):
 
     def test_the_installers_set_the_program_by_source(self):
         text = (ROOT / "setup.py").read_text(encoding="utf-8")
-        gguf = text[text.index("def install_qwen4_gguf("):text.index("def install_qwen4(")]
-        strata = text[text.index("def install_qwen4("):text.index("def install_qwen4(") + 16000]
+        start = text.index("def install_qwen4(")
+        gguf = text[text.index("def install_qwen4_gguf("):start]
+        strata = text[start:text.index("\ndef ", start + 1)]     # to the next top-level function (the old fixed 16000-char window)
         self.assertNotIn('SHAPE_ENGINE["program"]', gguf)
         self.assertIn('SHAPE_ENGINE["program"] = qwen4_family.STRATA_PROGRAM', strata)
 

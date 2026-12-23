@@ -52,6 +52,16 @@ class EngineChoiceRule(unittest.TestCase):
         self.assertEqual(F.qwen4_engine_choice(8.0, False, env={F.QWEN4_ENGINE_ENV: "nonsense"}), ("poly", None, True))
 
 
+class EngineChoiceCallSite(unittest.TestCase):
+    """install_qwen4 must pass the selected backend (`hip`), not the raw `amd` card list: on a dual-vendor
+    PC that picks NVIDIA, a truthy card list forced Strata and bypassed the <10 GB poly rule and the ask."""
+
+    def test_install_qwen4_passes_hip_not_the_amd_list(self):
+        text = (ROOT / "setup.py").read_text(encoding="utf-8")
+        self.assertIn("qwen4_family.qwen4_engine_choice(vram_gib, hip, env=os.environ)", text)
+        self.assertNotIn("qwen4_family.qwen4_engine_choice(vram_gib, amd,", text)
+
+
 class PolyConfigPredicate(unittest.TestCase):
     def test_the_run_config_key_decides(self):
         self.assertTrue(F.is_poly_config({"qwen4_engine": "poly"}))

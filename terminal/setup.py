@@ -29,8 +29,8 @@ answers, no questions), --setup (install another model / change settings instead
 (EXPERIMENTAL, off by default),
 --models-dir DIR, --gguf-dir DIR (use GGUF files you already have), --build (compile instead of the ready-made
 engine), --check (only check this PC), --resident-budget-gib N (UD-Q4_K_XL's or UD-IQ4_XS's experts in RAM),
---kv-streaming on|off|auto, --moe-top-k N --moe-topk-norm-calibration none|token_alpha (the opt-in routed-expert
-override, #9554: written to the model's run config and kept from the next run on).
+--kv-streaming on|off|auto, --moe-top-k N --moe-topk-norm-calibration none|token_alpha (the routed-expert
+override, #9554: default 12 with token_alpha; written to the model's run config and kept from the next run on).
 
 Setup recommends, it never forces: the recommended answers are the defaults (--yes, or Enter), and a bigger choice
 than it recommends - a longer context, more GPUs, a bigger RAM budget, a size it thinks will not fit - is kept, with
@@ -179,8 +179,9 @@ def file_pin(url: str):
 # sizes, and is reachable from mainland China where huggingface.co often is not.  It serves a repository's current
 # files (no pinned revision), so a file from it is checked against the SHA-256 ModelScope publishes for it, and the
 # MTP tensors against the pinned checkpoint's own hashes (tools/mtp_fetch.py).
-# --source / STRATA_SOURCE: huggingface (what auto means), or modelscope: only when asked for (a different host
-# serving current files, not our pinned revision: setup never switches to it by itself, it recommends it, #908).
+# --source / STRATA_SOURCE: huggingface by default; modelscope only when asked for (a different host
+# serving current files, not our pinned revision: setup never switches to it by itself, it recommends it, #908);
+# auto only when chosen explicitly, and only then are the two hosts measured (qwen4_pick_source).
 MS_DEFAULT = "https://www.modelscope.cn"
 SOURCES = ("auto", "modelscope", "huggingface")
 HF_FILE = re.compile(r"^https?://[^/]+/(?P<repo>[^/]+/[^/]+)/resolve/(?P<rev>[^/]+)/(?P<path>.+)$")
@@ -239,8 +240,8 @@ def source_home() -> Path:
 
 def source_setting() -> tuple[str, str]:
     """("auto" | "huggingface" | "modelscope", where it came from): this run's --source / STRATA_SOURCE, else the saved "Download source" setting
-    (tools/download_source.py), else auto.  Auto is Hugging Face for every file except those both hosts hold pinned identical (the
-    Qwen4 GGUFs and draft layer), where the two are measured and the faster one is used (qwen4_pick_source)."""
+    (tools/download_source.py), else huggingface.  Auto (only when chosen explicitly) is Hugging Face for every file except those both hosts hold
+    pinned identical (the Qwen4 GGUFs and draft layer), where the two are measured and the faster one is used (qwen4_pick_source)."""
     return download_source.effective(os.environ.get("STRATA_SOURCE"), source_home())
 
 
@@ -309,15 +310,20 @@ PREBUILT_ASSET = "strata-windows-x64.zip" if WIN else "strata-linux-x64.zip"
 # the CUDA libraries the ready-made engine loads (the same CUDA 13.0 it is built with), from NVIDIA's pip packages
 CUDA_WHEELS = ["nvidia-cublas==13.0.2.14", "nvidia-cuda-runtime==13.0.96"]
 # The CUDA compiler as pip wheels, for a PC with no toolkit and no apt repo entry: the user-local way the toolchain
-# comes in (wheels in the venv, no sudo, any distribution).  13.0.88 matches CUDA_WHEELS' 13.0 libraries and the
-# compiler the ready-made engine is built with (#892: 13.0 is right on every card, RTX 50 included).  The compiler's
-# own dependencies (crt, nvvm) are pinned to the same 13.0.88: left unpinned, pip takes the newest (13.5.x) - a
-# toolchain mix no release is built with.  nvidia-cuda-cccl carries the CCCL headers (cub, thrust) nvcc 13.x
-# advertises as an implicit include (include/cccl, as engine/sycl/tools/get-cuda-headers.sh already installs its
-# cu12 half): no other wheel has them, and CMake's FindCUDAToolkit takes nvcc's advertised include directories as
-# they are and refuses to generate a build whose path does not exist.
-CUDA13_NVCC_WHEELS = ["nvidia-cuda-nvcc==13.0.88", "nvidia-cuda-crt==13.0.88", "nvidia-nvvm==13.0.88",
-                      "nvidia-cuda-cccl==13.0.85", *CUDA_WHEELS]
+# comes in (wheels in the venv, no sudo, any distribution).  The compiler is 13.2.86: 13.0/13.1 declare
+# rsqrt/rsqrtf without noexcept, which glibc >= 2.42 headers (noexcept(true); Ubuntu 26.04 ships glibc 2.43)
+# reject in compiler identification, while 13.2.86 declares them through _NV_RSQRT_SPECIFIER, matching
+# glibc >= 2.42 - and it is the sm_120-fixed build (build 86; CUDA_SM120_SUSPECT is 13.2.0/13.2.1).
+# install_build_tools raises the floor to 13.2 only on glibc >= 2.42 hosts; older glibc keeps a present
+# 13.0.88.  The compiler's own dependencies (crt, nvvm, cccl) are pinned to the same 13.2.86: left
+# unpinned, pip takes the newest (13.5.x) - a toolchain mix no release is built with.  nvidia-cuda-cccl
+# carries the CCCL headers (cub, thrust) nvcc 13.x advertises as an implicit include (include/cccl, as
+# engine/sycl/tools/get-cuda-headers.sh already installs its cu12 half): no other wheel has them, and
+# CMake's FindCUDAToolkit takes nvcc's advertised include directories as they are and refuses to
+# generate a build whose path does not exist.  The runtime libraries (CUDA_WHEELS, 13.0) stay matched
+# to the ready-made engine, which is still built with 13.0.88 (#892: 13.0 is right on every card).
+CUDA13_NVCC_WHEELS = ["nvidia-cuda-nvcc==13.2.86", "nvidia-cuda-crt==13.2.86", "nvidia-nvvm==13.2.86",
+                      "nvidia-cuda-cccl==13.2.86", *CUDA_WHEELS]
 MIN_DRIVER = 580                       # CUDA 13.0
 # Older NVIDIA GPUs (experimental): CUDA 13 dropped Pascal (sm_60/61) and Volta (sm_70), so a model whose GPUs include
 # one runs a second engine, built with CUDA 12.9 (-DSTRATA_EXPERIMENTAL_SM60=ON) and kept in its own folder: the
@@ -6926,6 +6932,19 @@ def engine_update_note() -> None:
             warn(f"the installed engine ({meta.get('version') or 'unknown version'}) is older than this Strata expects: "
                  "starting it as it is. Starting never updates anything; run "
                  + ("START-HERE.bat --update" if WIN else "./setup.sh --update") + " (or `strata install --update`) to update it")
+    # The qwen4-lite shape engine (engine-q4_lite/, built by build_shape_engine, never by --update):
+    # a plain start keeps it as it is, so say when this source would rebuild it - a changed source,
+    # a stale binary, or a binary without the routed-expert override (#9554).
+    try:
+        q4_dir = home() / "engine-q4_lite"
+        q4_meta = json.loads((q4_dir / "BUILD.json").read_text(encoding="utf-8"))
+        if q4_meta.get("source") == "local" and (q4_dir / EXE).is_file() and (
+                q4_meta.get("src") != source_hash(ENGINE_SOURCES) or stale_binary(q4_dir / EXE)
+                or not binary_has_moe_top_k(q4_dir / EXE)):
+            warn(f"the installed Qwen4 engine ({q4_meta.get('version') or 'unknown version'}) is older than this "
+                 "Strata expects: starting it as it is. Re-run setup for the model to rebuild it from this source.")
+    except (OSError, ValueError):
+        pass
 
 
 def update_installed_engine(url_base, toolkit=None, rebuild=False) -> None:
@@ -7080,6 +7099,16 @@ def cuda_apt_repo(osr):
     return repo if repo in ("ubuntu2204", "ubuntu2404", "debian12", "debian13") else None
 
 
+def host_glibc_version():
+    """The host glibc version as (major, minor) from `ldd --version`, or None when it cannot be read.
+    CUDA 13.0/13.1 declare rsqrt/rsqrtf without noexcept, which glibc 2.42+ headers (noexcept(true))
+    reject in compiler identification; CUDA 13.2+ declares them through _NV_RSQRT_SPECIFIER, matching
+    glibc >= 2.42.  A glibc >= 2.42 host therefore needs CUDA 13.2 or newer (install_build_tools)."""
+    first = out(["ldd", "--version"]).splitlines()
+    m = re.search(r"(\d+)\.(\d+)", first[0]) if first else None
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
 def install_build_tools(gpu, yes):
     """The compiler and the CUDA toolkit, installed for the user (asks once).  Returns (nvcc, vcvars)."""
     acquisition.require("the compiler and CUDA toolkit")
@@ -7105,8 +7134,14 @@ def install_build_tools(gpu, yes):
     missing = []
     if not have_cc:
         missing.append("Visual Studio 2022 Build Tools (C++)" if WIN else "the C++ compiler (build-essential)")
+    # glibc >= 2.42 (Ubuntu 26.04 ships 2.43): CUDA 13.0/13.1 declare rsqrt/rsqrtf without noexcept,
+    # which the newer glibc headers reject in compiler identification; the floor is 13.2, whose
+    # _NV_RSQRT_SPECIFIER matches.  Otherwise a present 13.0.88 is accepted as "present" and the
+    # build dies in compiler identification (found by the 12 GB setup test).
+    if not old and not WIN and (host_glibc_version() or (0, 0)) >= (2, 42):
+        need_cuda = (13, 2)
     if nvcc is None or cuda_v < need_cuda:
-        missing.append("the NVIDIA CUDA Toolkit 13.0")
+        missing.append(f"the NVIDIA CUDA Toolkit {need_cuda[0]}.{need_cuda[1]}")
     if not missing:
         nvcc, cuda_v = sm120_nvcc(nvcc, cuda_v, archs)
         ok(f"build tools present (CUDA {cuda_v[0]}.{cuda_v[1]})")
@@ -7154,11 +7189,11 @@ def install_build_tools(gpu, yes):
                          f"{'sbsa' if is_arm64() else 'x86_64'}/cuda-keyring_1.1-1_all.deb", deb, "CUDA repository key")
                 run(["sudo", "dpkg", "-i", str(deb)])
                 run(["sudo", "apt-get", "update"])
-                if repo.startswith("ubuntu"):              # as before: 13.0, and a failed install stops setup here
-                    run(["sudo", "apt-get", "install", "-y", "cuda-toolkit-13-0"])
+                if repo.startswith("ubuntu"):              # the minor the host compiler needs, and a failed install stops setup here
+                    run(["sudo", "apt-get", "install", "-y", f"cuda-toolkit-13-{need_cuda[1]}"])
                 else:
-                    # Debian 13's CUDA repo carries no 13.0 package: take the oldest 13.x minor it has
-                    for minor in range(10):
+                    # Debian 13's CUDA repo carries no 13.0 package: take the oldest 13.x minor at the floor
+                    for minor in range(need_cuda[1], 10):
                         if run(["sudo", "apt-get", "install", "-y", f"cuda-toolkit-13-{minor}"], check=False).returncode == 0:
                             break
                     else:
@@ -8488,13 +8523,17 @@ def choices_from_config(cfg_path: Path) -> dict:
         ctx_flag = "--context" if (cfg.get("arch") == "hy4-flash" and "--context" in a) else ("--max-context" if "--max-context" in a else "--ctx")        # the Hy4-Flash GGUF engine's own spelling; Ling-3.2-Air's engine calls it --ctx
         ctx = a[a.index(ctx_flag) + 1] if ctx_flag in a and a.index(ctx_flag) + 1 < len(a) else None
         vis = cfg.get("vision")
+        moe_k = a[a.index("--moe-top-k") + 1] if "--moe-top-k" in a and a.index("--moe-top-k") + 1 < len(a) else None
+        moe_cal = a[a.index("--moe-topk-norm-calibration") + 1] if "--moe-topk-norm-calibration" in a and a.index("--moe-topk-norm-calibration") + 1 < len(a) else None
         return {"family": own, "model": size, "context": int(ctx) if ctx and ctx.isdigit() else None, "kv": None,
                 "vision": ("yes" if ("--vision" in a or "--vision-shard" in a) else "none") if (d.get("hy4") or d.get("inkling") or d.get("ling32") or d.get("qwen4")) else (("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) else "none"),
                 "esp": "off", "host": cfg.get("host"), "api_key": cfg.get("api_key"),
                 "port": cfg.get("port"), "gpu": cfg.get("gpu"), "layer_split": None,
                 "cuda": 12 if config_toolkit(cfg) == 12 else None, "vram_reserve_mib": None,
                 **({"mtp": "on" if cfg.get(ling32_family.MTP_CONFIG_KEY) else "off"} if d.get("ling32") else {}),
-                **({"mtp": "on" if cfg.get(qwen4_family.MTP_CONFIG_KEY) else "off"} if d.get("qwen4") else {})}
+                **({"mtp": "on" if cfg.get(qwen4_family.MTP_CONFIG_KEY) else "off"} if d.get("qwen4") else {}),
+                **({"moe_top_k": int(moe_k) if (moe_k or "").isdigit() and 1 <= int(moe_k) <= 16 else None,
+                    "moe_topk_norm_calibration": moe_cal if moe_cal in ("none", "token_alpha") else None} if d.get("qwen4") else {})}
     family = next((f for f, d in FAMILIES.items() if d["tag"] and tag.startswith(d["tag"])), "qwen")
     model = (tag[len(FAMILIES[family]["tag"]):] if tag.startswith(FAMILIES[family]["tag"]) else tag).upper()
     model = next((m for m in MODELS if m.upper() == model), model)       # (the catalog's spelling: UD-IQ4_XS-v31 has a lower-case v)
@@ -8769,6 +8808,18 @@ def stale_binary(exe) -> bool:
     leave the old binary beside a stamp of the new source, and nothing would ever compile it again."""
     v, source = binary_engine_version(exe), source_version()
     return v is not None and source != "0" and v != source      # "0": no source tree to compare with (the packaged Terminal)
+
+
+def binary_has_moe_top_k(exe) -> bool:
+    """True when the binary carries the routed-expert override (#9554): both flag spellings in its bytes
+    (read without running it, as poly_binary_version reads the version).  A binary built before the override
+    - or a fetched component of an older release - has neither, whatever its BUILD.json stamp says, so a
+    stamp alone never vouches for the feature: the local-build skip checks this too."""
+    try:
+        data = Path(exe).read_bytes()
+    except OSError:
+        return False
+    return b"--moe-top-k" in data and b"--moe-topk-norm-calibration" in data
 
 
 def engine_version(exe: Path) -> tuple:
@@ -10317,8 +10368,11 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     prev = json.loads((out_dir / "BUILD.json").read_text(encoding="utf-8")) if (out_dir / "BUILD.json").exists() else {}
     vsrc = source_hash(VISION_SOURCES)
     reader_needed = shape == shape_engine.Q4_LITE_SHAPE and images and not ((out_dir / VEXE).exists() and prev.get("vision_src") == vsrc)
+    # qwen4-lite only: the routed-expert override (#9554) is a `strata` (generate.cpp) feature - the other
+    # shapes' programs take no --moe-top-k, so their stamp-skip never probes for it.
     engine_ok = (prev.get("source") == "local" and prev.get("backend") == backend_word and (out_dir / exe_name).exists()
                  and prev.get("version") == ver and prev.get("src") == src_hash and not stale_binary(out_dir / exe_name)
+                 and (shape != shape_engine.Q4_LITE_SHAPE or binary_has_moe_top_k(out_dir / exe_name))
                  and {str(a) for a in archs_now} <= set(arch_names(prev.get("archs"))))
     if engine_ok and not reader_needed:
         if hip and not prev.get("lib_dirs"):
@@ -10399,7 +10453,8 @@ def build_shape_engine(shape: str, gpu: dict, hip: bool, cuda_tk=None, yes: bool
     else:
         dst = out_dir / exe_name                         # the engine is kept as it is; only the reader is (re)built below
     meta = {"version": ver, "backend": backend_word, "source": "local", "shape": shape,
-            "entrypoint": exe_name, "src": src_hash, "archs": archs_now}
+            "entrypoint": exe_name, "src": src_hash, "archs": archs_now,
+            **({"moe_top_k": True} if shape == shape_engine.Q4_LITE_SHAPE else {})}
     if hip:
         meta["lib_dirs"] = hip_libs            # the ROCm library folders the engine loads at a start: serve puts them on the dynamic-library path
     if shape == shape_engine.Q4_LITE_SHAPE and images:
@@ -10497,6 +10552,7 @@ def build_poly_engine(gpu: dict, hip: bool, cuda_tk=None, yes: bool = False, ima
     engine_ok = (prev.get("source") == "local" and prev.get("backend") == "cuda" and exe.exists()
                  and prev.get("version") == ver and prev.get("src") == src_hash
                  and (poly_binary_version(exe) or ver) == ver          # a binary of another version is compiled again
+                 and binary_has_moe_top_k(exe)
                  and {str(a) for a in archs_now} <= set(arch_names(prev.get("archs"))))
     if engine_ok and not reader_needed:
         ok(f"strata-poly already built for this PC ({ver}, source unchanged): nothing to compile")
@@ -10532,7 +10588,7 @@ def build_poly_engine(gpu: dict, hip: bool, cuda_tk=None, yes: bool = False, ima
             elif not target.exists():
                 shutil.copy2(item, target)
     meta = {"version": ver, "backend": "cuda", "source": "local", "shape": "poly",
-            "entrypoint": "strata-poly", "src": src_hash, "archs": archs_now}
+            "entrypoint": "strata-poly", "src": src_hash, "archs": archs_now, "moe_top_k": True}
     if images and not (folder / VEXE).exists():
         say("  Compiling the image encoder (for the CPU) ...")
         cmake_build(ROOT / "tools" / "vision", ROOT / "build-vision", "strata-vision",
@@ -11987,23 +12043,33 @@ def qwen4_vision_wanted(a) -> bool:
     return getattr(a, "vision", None) not in ("no", "none")
 
 
+#: The routed-expert override (#9554) default when setup is not told otherwise: 12 routed experts per token
+#: at decode, with the token_alpha norm calibration.  A word on the command line wins; an explicit "no" at
+#: the question turns it off (the trained width, the stock weights).
+MOE_TOP_K_DEFAULT = 12
+MOE_NORM_CAL_DEFAULT = "token_alpha"
+
+
 def moe_override_choice(a):
-    """The routed-expert override of this run (#9554): a word on the command line wins; `--yes` keeps it off; otherwise
-    asked, as pictures are: the width (1-16 routed experts per token at decode) and the norm calibration.  Returns the
-    values to write - (None, None) is off: the trained width, the stock weights.  What the answer is, setup writes into
+    """The routed-expert override of this run (#9554): a word on the command line wins; `--yes` takes the
+    default (MOE_TOP_K_DEFAULT, MOE_NORM_CAL_DEFAULT); otherwise asked, as pictures are: the width
+    (1-16 routed experts per token at decode) and the norm calibration.  Returns the values to write -
+    (None, None) is off: the trained width, the stock weights.  What the answer is, setup writes into
     the run config and keeps from the next run on (user_args), as an explicit flag would."""
     k, cal = getattr(a, "moe_top_k", None), getattr(a, "moe_topk_norm_calibration", None)
-    if k is not None or cal is not None or a.yes:
+    if k is not None or cal is not None:
         return k, cal
+    if a.yes:
+        return MOE_TOP_K_DEFAULT, MOE_NORM_CAL_DEFAULT
     say()
-    say("  MoE routed-expert override (opt-in, #9554): decode routes with a different number of experts per")
+    say("  MoE routed-expert override (#9554): decode routes with a different number of experts per")
     say("  token than the model was trained with - answers and speed change by design, and the engine runs it")
-    say("  without the MTP layer.  Off by default (the trained width).")
-    if ask("Use the routed-expert override?", ["y", "n"], "n", a.yes) != "y":
+    say("  without the MTP layer.  On by default: 12 routed experts per token, with the token_alpha calibration.")
+    if ask("Use the routed-expert override?", ["y", "n"], "y", a.yes) != "y":
         return None, None
-    k = int(ask("Top-k experts per token at decode (1-16)?", [str(i) for i in range(1, 17)], "16", a.yes))
+    k = int(ask("Top-k experts per token at decode (1-16)?", [str(i) for i in range(1, 17)], str(MOE_TOP_K_DEFAULT), a.yes))
     cal = ask("Rescale the expert weights per token (token_alpha), or keep the stock weights (none)?",
-              ["token_alpha", "none"], "token_alpha", a.yes)
+              ["token_alpha", "none"], MOE_NORM_CAL_DEFAULT, a.yes)
     return k, cal
 
 
@@ -12258,7 +12324,8 @@ def qwen4_gguf_fetch(a, role: str, folder: Path, own: bool, build: str | None = 
         if not mirrors and any("modelscope" in u for u in urls):
             mirrors = (urls[-1], next(u for u in urls if "modelscope" in u))          # an explicit ModelScope choice: a download that fell back to Hugging Face keeps what came
         elif not mirrors and source_setting()[0] == "huggingface":
-            say(f"  Download source: Hugging Face (your {'--source' if os.environ.get('STRATA_SOURCE') else 'Download source setting'}).")
+            choice, where = source_setting()
+            say(f"  Download source: Hugging Face ({'the default' if where == 'the default' else 'your --source' if os.environ.get('STRATA_SOURCE') else 'your Download source setting'}).")
         last = None
         for i, url in enumerate(urls):
             try:
@@ -13080,7 +13147,22 @@ def qwen4_engine_first(a, fam, gpu, hip, amd, cuda_tk, backend: str):
 def qwen4_engine_result(a, gpu, hip, amd, cuda_tk):
     """The engine step of a Qwen4 install: what qwen4_engine_first already did, else the step itself (a Mac, `--build`, a caller that did not run the first one)."""
     res = getattr(a, "_qwen4_engine_first", None)
-    return res if res is not None else engine_step(a, gpu, hip, amd, cuda_tk, "none")
+    if res is None:
+        return engine_step(a, gpu, hip, amd, cuda_tk, "none")
+    # The dispatch cleared SHAPE_ENGINE after engine_first recorded the local binary there, and
+    # the cached result means shape_engine_step is not re-run to restore it - so the config
+    # would name the component instead of the local build, and the start would look for a
+    # package that was never fetched.  Restore it from the local build's folder for the
+    # `strata`-program paths (GGUF, main route); the standalone-host tier path names its
+    # program and keeps the component reference (a local build holds no strata-q4-lite).
+    if not SHAPE_ENGINE.get("local_exe") and SHAPE_ENGINE.get("shape") and not SHAPE_ENGINE.get("program"):
+        from strata_control import shape_engine as _se
+        _llama, _eng, _meta, _libs, _gpu, _vis = res
+        if _meta.get("source") == "local" and _meta.get("component") != "missing" and Path(_eng).name == f"engine-{SHAPE_ENGINE['shape']}":
+            cand = Path(_eng) / _se.exe_name(SHAPE_ENGINE["shape"])
+            if cand.is_file():
+                SHAPE_ENGINE["local_exe"] = str(cand)
+    return res
 
 
 def qwen4_pick_engine(a, gpu, hip, backend: str) -> None:
@@ -13781,8 +13863,19 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
     # override above) live only in this tree and no feed carries strata-poly, so a brand-new PC has nothing to run
     # until engine-poly/ is compiled.  build_poly_engine compiles nothing when the installed component is already
     # this exact source (its stamp).  In the app the component arrives with the install.
+    poly_built = None
     if not CONTROL:
-        build_poly_engine(gpu, hip, cuda_tk, getattr(a, "yes", False), images=vision)
+        poly_built = build_poly_engine(gpu, hip, cuda_tk, getattr(a, "yes", False), images=vision)
+    if hip and not CONTROL and poly_built is None and moe_k is not None:
+        # strata-poly is compiled from source on CUDA cards only (build_poly_engine): on AMD the only
+        # strata-poly available is an installed component, whose source is unverified - it may predate
+        # the routed-expert override (#9554), and the engine would refuse --moe-top-k at start. Fail
+        # plainly instead of writing a config that cannot run; without the override the installed
+        # component stays usable, as before.
+        fail("the routed-expert override (--moe-top-k) needs a strata-poly built from this source, "
+             "and strata-poly is compiled from source on CUDA cards only",
+             "pick the Strata engine for this card (STRATA_Q4LITE_ENGINE=strata), or run the override "
+             "without it on a CUDA card")
     # the strata-poly component (resolved for the display + the picture reader; the config names the component)
     poly_dir, poly_ver = None, None
     try:
@@ -13854,14 +13947,13 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     say(f"  Its license: {fam['license']}")
     backend = qwen4_backend(a, hip)
     qwen4_pick_engine(a, gpu, hip, backend)
-    first = qwen4_engine_first(a, fam, gpu, hip, amd, cuda_tk, backend)
-    if first is not None:
-        gpu = first[4]
     vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
     # M3: which engine runs Qwen4-35B-A3B (the rules in qwen4_family.qwen4_engine_choice). Strata is the default.
     # The ask case asks every time: no engine choice is remembered between runs (owner, 2026-12-17 - a saved
     # choice answered for another card once, and remembering it at all was not wanted).
-    engine, ctx_cap, decided = qwen4_family.qwen4_engine_choice(vram_gib, amd, env=os.environ)
+    # `hip` (the selected backend), not `amd` (every AMD card detected): a dual-vendor PC that picks
+    # NVIDIA must still get the <10 GB poly rule and the ask, not a forced Strata.
+    engine, ctx_cap, decided = qwen4_family.qwen4_engine_choice(vram_gib, hip, env=os.environ)
     if not decided:
         say()
         say("  Which engine runs Qwen4-35B-A3B?")
@@ -13884,6 +13976,12 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
     if engine == "poly":
         return install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, vram_gib=vram_gib, ram_gib=ram_gib,
                                   unified=unified, backend=backend, ctx_cap=ctx_cap)
+    # The Strata engine first, now that the engine is known to be Strata: the route, pictures and draft
+    # decisions below read what it declares. A poly install never builds it.
+    first = qwen4_engine_first(a, fam, gpu, hip, amd, cuda_tk, backend)
+    if first is not None:
+        gpu = first[4]
+        vram_gib, ram_gib, unified = hy4_pc(gpu, ram)
     vision = qwen4_vision_wanted(a)
     if getattr(a, "vision", None) is None and not a.yes:     # no word about pictures: asked, as the main flow asks it (the default stays on)
         say()
@@ -15705,20 +15803,22 @@ def main() -> int:
                     help="put back the engine an update replaced (kept in engine/.previous), and keep the current one there")
     ap.add_argument("--build", action="store_true", help="compile the engine instead of using the ready-made one")
     ap.add_argument("--moe-top-k", type=moe_top_k_value, metavar="N", default=None,
-                    help="opt-in, experimental (#9554): decode routes with N (1-16) routed experts per token instead of the trained width; "
-                         "setup asks for it when it is not given, and the answer is written to the model's run config and kept from the next "
-                         "run on. A width other than the trained one: the engine runs the override without the MTP layer or a draft model, "
-                         "and setup turns MTP off for the model; at the trained width the override is a no-op and MTP stays. --spec is fine")
+                    help="experimental (#9554): decode routes with N (1-16) routed experts per token instead of the trained width; "
+                         "the default is 12 (with --moe-topk-norm-calibration token_alpha), taken with --yes and on Enter at the "
+                         "question; the answer is written to the model's run config and kept from the next run on. A width other "
+                         "than the trained one runs at that width through the MTP layer too (setup asks); at the trained width "
+                         "the override is a no-op. --spec is fine")
     ap.add_argument("--moe-topk-norm-calibration", choices=("none", "token_alpha"), default=None,
                     help="with --moe-top-k N: rescale the renormalised expert weights per token by mass(top-N)/mass(top-trained) "
                          "(Watch Your Norms, arXiv:2612.13386), so the residual norm the MoE block adds stays what it was at training; "
                          "token_alpha is the one that keeps quality, none is the stock weights")
     ap.add_argument("--source", choices=SOURCES, default=None,
-                    help="where the model files come from, for this run (the Download source setting is the default): auto (Hugging Face; for the Qwen4 "
-                         "files that ModelScope holds too, the faster of the two, measured at the start), huggingface, or modelscope (the same files, "
-                         "checked against the same pinned SHA-256; Hugging Face stays its fallback after an error); STRATA_SOURCE")
+                    help="where the model files come from, for this run (the Download source setting is the default, huggingface when neither "
+                         "is set): huggingface, modelscope (the same files, checked against the same pinned SHA-256; Hugging Face stays its "
+                         "fallback after an error), or auto (for the Qwen4 files that ModelScope holds too, the faster of the two, "
+                         "measured at the start); STRATA_SOURCE")
     ap.add_argument("--set-source", choices=SOURCES, default=None, metavar="SOURCE",
-                    help="save the Download source setting (auto, huggingface or modelscope) for every later run, and stop")
+                    help="save the Download source setting (huggingface, modelscope or auto; the default is huggingface) for every later run, and stop")
     ap.add_argument("--prepare-pack", metavar="PACK_DIR",
                     help="only build the pack of the GGUF files in --gguf-dir into PACK_DIR (what `strata launch` runs for an Intel Arc card): "
                          "fetches llama.cpp's gguf-py by itself, runs tools/iq_pack.py, changes nothing else")
@@ -15951,6 +16051,10 @@ def main() -> int:
                 a.port = a.port or ch["port"]
                 if a.vram_reserve_mib is None:          # #493: an explicit reserve set up before
                     a.vram_reserve_mib = ch.get("vram_reserve_mib")
+                if getattr(a, "moe_top_k", None) is None and isinstance(ch.get("moe_top_k"), int):
+                    a.moe_top_k = ch["moe_top_k"]       # the routed-expert override of the earlier install
+                if getattr(a, "moe_topk_norm_calibration", None) is None and ch.get("moe_topk_norm_calibration") in ("none", "token_alpha"):
+                    a.moe_topk_norm_calibration = ch["moe_topk_norm_calibration"]
                 if a.cuda is None and ch.get("cuda") == 12:   # the experimental CUDA 12 engine, as before
                     a.cuda = "12"
                 if isinstance(ch.get("gpu"), list):     # a layer split: set up across the same cards again

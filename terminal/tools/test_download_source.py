@@ -46,9 +46,9 @@ def fresh_choice(home=None):
 
 
 class Setting(unittest.TestCase):
-    def test_the_choice_is_this_runs_word_then_the_saved_one_then_auto(self):
+    def test_the_choice_is_this_runs_word_then_the_saved_one_then_huggingface(self):
         with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(DS.effective(None, d), ("auto", "the default"))
+            self.assertEqual(DS.effective(None, d), ("huggingface", "the default"))        # Hugging Face, not the speed contest
             DS.save(d, "modelscope")
             self.assertEqual(DS.effective(None, d), ("modelscope", "the Download source setting"))
             self.assertEqual(DS.effective("huggingface", d)[0], "huggingface")             # this run's --source wins over the saved one
@@ -231,7 +231,8 @@ class Plan(unittest.TestCase):
 
     def test_automatic_puts_the_faster_source_first_and_the_other_after_it(self):
         urls = self.urls()
-        with clean_env(), fresh_choice(), mock.patch.object(DS, "measure", lambda url, size, opener, **kw: 6 * MB if "huggingface" in url else 104 * MB):
+        with clean_env(), fresh_choice() as home, mock.patch.object(DS, "measure", lambda url, size, opener, **kw: 6 * MB if "huggingface" in url else 104 * MB):
+            DS.save(home, "auto")                                                          # the speed contest only when chosen explicitly
             order, mirrors, switch = setup.qwen4_auto_plan(urls, "shard1", "UD-Q4_K_XL", 24_719_106_144)
         self.assertTrue(order[0].startswith("https://www.modelscope.cn/models/unsloth/Qwen4-35B-A3B-GGUF/resolve/master/UD-Q4_K_XL/"), order)
         self.assertTrue(order[1].startswith("https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/"), order)
@@ -241,7 +242,8 @@ class Plan(unittest.TestCase):
     def test_automatic_on_a_fast_hugging_face_keeps_it_and_may_switch_to_a_faster_modelscope(self):
         urls = self.urls()
         rates = {"huggingface": 50 * MB, "modelscope": 60 * MB}
-        with clean_env(), fresh_choice(), mock.patch.object(DS, "measure", lambda url, size, opener, **kw: rates["huggingface" if "huggingface" in url else "modelscope"]):
+        with clean_env(), fresh_choice() as home, mock.patch.object(DS, "measure", lambda url, size, opener, **kw: rates["huggingface" if "huggingface" in url else "modelscope"]):
+            DS.save(home, "auto")
             order, mirrors, switch = setup.qwen4_auto_plan(urls, "shard1", "UD-Q4_K_XL", 24_719_106_144)
         self.assertTrue(order[0].startswith("https://huggingface.co/"))
         self.assertEqual(switch, 30 * MB)                                                    # half of what the other measured
@@ -268,9 +270,11 @@ class Plan(unittest.TestCase):
     def test_the_draft_layer_follows_the_same_choice(self):
         hf = f"https://huggingface.co/Qwen/Qwen4-35B-A3B/resolve/{qwen4_family.HF_REVISION}/"
         ms = "https://www.modelscope.cn/models/Qwen/Qwen4-35B-A3B/resolve/master/"
-        with clean_env(), fresh_choice(), mock.patch.object(DS, "measure", lambda url, size, opener, **kw: 5 * MB if "huggingface" in url else 80 * MB):
+        with clean_env(), fresh_choice() as home, mock.patch.object(DS, "measure", lambda url, size, opener, **kw: 5 * MB if "huggingface" in url else 80 * MB):
+            DS.save(home, "auto")
             self.assertEqual(setup.qwen4_mtp_repos(), [ms, hf])
-        with clean_env(), fresh_choice(), mock.patch.object(DS, "measure", lambda url, size, opener, **kw: 90 * MB if "huggingface" in url else 80 * MB):
+        with clean_env(), fresh_choice() as home, mock.patch.object(DS, "measure", lambda url, size, opener, **kw: 90 * MB if "huggingface" in url else 80 * MB):
+            DS.save(home, "auto")
             self.assertEqual(setup.qwen4_mtp_repos(), [hf, ms])
         with clean_env(STRATA_SOURCE="huggingface"), fresh_choice():
             self.assertEqual(setup.qwen4_mtp_repos(), [hf])
@@ -292,10 +296,12 @@ class Fetch(unittest.TestCase):
                 raise out
             dst.write_bytes(b"x")
 
-        with tempfile.TemporaryDirectory() as d, clean_env(**({"STRATA_SOURCE": setting} if setting else {})), fresh_choice(), \
+        with tempfile.TemporaryDirectory() as d, clean_env(**({"STRATA_SOURCE": setting} if setting else {})), fresh_choice() as home, \
                 mock.patch.object(DS, "measure", lambda url, size, opener, **kw: rates[0] if "huggingface" in url else rates[1]), \
                 mock.patch.object(setup, "download", fake_download), mock.patch.object(setup, "verify_sha256", lambda *a, **k: None), \
                 mock.patch.object(setup, "warn", warned.append), mock.patch.object(qwen4_family, "sources", lambda: []):
+            if setting is None:
+                DS.save(home, "auto")                                                       # the speed contest only when chosen explicitly
             setup.qwen4_gguf_fetch(mock.Mock(gguf_dir=None), "shard1", Path(d), False, "UD-Q4_K_XL")
         return calls, warned
 

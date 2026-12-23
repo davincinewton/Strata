@@ -448,13 +448,13 @@ test('settings_epoch: a Control answer with stale and refresh arrives in the ins
   try { assert.equal('settings_epoch' in (await f.native.refresh(true)).installed.models[0], false); } finally { await f.native.close(); f.cleanup(); }
 });
 
-// A20: the "Download source" setting is the file Control reads (tools/download_source.py: download-source.json beside the settings file, {"download_source": word}); nothing saved is Automatic
-test('download source: Automatic until chosen; the choice is written where Control reads it, in its words; anything else is refused', async () => {
+// A20: the "Download source" setting is the file Control reads (tools/download_source.py: download-source.json beside the settings file, {"download_source": word}); nothing saved is Hugging Face
+test('download source: Hugging Face until chosen; the choice is written where Control reads it, in its words; anything else is refused', async () => {
   const f = fixture();
   try {
     const file = join(join(f.settingsFile, '..'), 'download-source.json');
     assert.equal(existsSync(file), false);
-    assert.deepEqual(f.native.downloadSource(), { source: 'auto', choices: ['auto', 'huggingface', 'modelscope'] });
+    assert.deepEqual(f.native.downloadSource(), { source: 'huggingface', choices: ['auto', 'huggingface', 'modelscope'] });
     assert.equal(f.native.saveDownloadSource('modelscope').source, 'modelscope');
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { download_source: 'modelscope' });
     assert.equal(f.native.downloadSource().source, 'modelscope');
@@ -462,7 +462,7 @@ test('download source: Automatic until chosen; the choice is written where Contr
     assert.throws(() => f.native.saveDownloadSource('mirror'), /Choose Automatic, Hugging Face or ModelScope/);
     assert.equal(f.native.downloadSource().source, 'huggingface', 'a refused word changes nothing');
     writeFileSync(file, '{ not json');
-    assert.equal(f.native.downloadSource().source, 'auto', 'an unreadable file is Automatic, as Control reads it');
+    assert.equal(f.native.downloadSource().source, 'huggingface', 'an unreadable file is Hugging Face, as Control reads it');
   } finally { await f.native.close(); f.cleanup(); }
 });
 

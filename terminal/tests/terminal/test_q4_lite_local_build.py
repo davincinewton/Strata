@@ -222,7 +222,7 @@ class BuildShapeEngineQ4Lite(unittest.TestCase):
             if any(str(x) == "--build" for x in cmd):  # the engine compile: the binary appears where CMake leaves it
                 d = self.src / "build-q4_lite"
                 d.mkdir(parents=True, exist_ok=True)
-                (d / EXE).write_bytes(b"ELF")
+                (d / EXE).write_bytes(b"ELF --moe-top-k --moe-topk-norm-calibration")
 
         def fake_cmake_build(csrc, bdir, target, defs, vcvars, bat_name):
             if target == "strata-vision":              # the CPU image reader's compile
@@ -300,6 +300,18 @@ class BuildShapeEngineQ4Lite(unittest.TestCase):
             self.build()                                                    # the stamp's version is no longer this source's
         self.assertEqual(len(self.run_calls), 4)                            # configure + build ran again
 
+    def test_the_stamp_records_the_moe_top_k_feature(self):
+        eng = self.build()
+        meta = json.loads((eng / "BUILD.json").read_text(encoding="utf-8"))
+        self.assertIs(meta["moe_top_k"], True)                              # the routed-expert override (#9554) is in this build
+
+    def test_a_binary_without_moe_top_k_is_rebuilt_even_when_the_stamp_matches(self):
+        eng = self.build()
+        runs = len(self.run_calls)
+        (eng / EXE).write_bytes(b"ELF")                                     # a binary from before #9554, beside a matching stamp
+        self.build()
+        self.assertEqual(len(self.run_calls), runs + 2)                     # configure + build ran again: the probe caught it
+
     def test_the_stamp_records_the_version_the_source_and_the_cards(self):
         import setup as strata_setup
         eng = self.build()
@@ -321,6 +333,39 @@ class BuildShapeEngineQ4Lite(unittest.TestCase):
     def test_a_shape_without_a_local_build_is_not_compiled(self):
         # flash_next is the default geometry of the main engine (engine_step / build_engine), not a shape engine
         self.assertIsNone(self.setup.build_shape_engine("flash_next", {"index": 0, "arch": 86}, hip=False, cuda_tk=13, yes=True))
+
+
+class Qwen4EngineResultRestoresLocalExe(unittest.TestCase):
+    """The dispatch clears SHAPE_ENGINE after engine_first ran; qwen4_engine_result must put the
+    local binary's path back, or the config names the component and the start looks for a
+    package that was never fetched (found by the 12 GB manual setup run)."""
+
+    def setUp(self):
+        import setup as strata_setup
+        self.setup = strata_setup
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.addCleanup(self.setup.SHAPE_ENGINE.clear)
+        self.eng = Path(self._tmp.name) / "engine-q4_lite"
+        self.eng.mkdir()
+        (self.eng / EXE).write_bytes(b"ELF")
+
+    def result(self, program=None):
+        from types import SimpleNamespace
+        a = SimpleNamespace(_qwen4_engine_first=(None, self.eng, {"source": "local", "version": "0.1.80"}, [], {}, "none"))
+        self.setup.SHAPE_ENGINE.clear()
+        self.setup.SHAPE_ENGINE["shape"] = "q4_lite"
+        if program:
+            self.setup.SHAPE_ENGINE["program"] = program
+        res = self.setup.qwen4_engine_result(a, {}, False, [], 13)
+        self.assertEqual(res[1], self.eng)
+        return self.setup.SHAPE_ENGINE.get("local_exe")
+
+    def test_the_local_binary_is_restored_for_the_strata_paths(self):
+        self.assertEqual(self.result(), str(self.eng / EXE))
+
+    def test_the_standalone_host_path_keeps_the_component_reference(self):
+        self.assertIsNone(self.result(program="strata-q4-lite"))
 
 
 class BuildShapeEngineQ4LiteHip(unittest.TestCase):
@@ -353,7 +398,7 @@ class BuildShapeEngineQ4LiteHip(unittest.TestCase):
             if any(str(x) == "--build" for x in cmd):        # the compile: the binary appears where CMake leaves it
                 d = self.src / "build-q4_lite"
                 d.mkdir(parents=True, exist_ok=True)
-                (d / EXE).write_bytes(b"ELF")
+                (d / EXE).write_bytes(b"ELF --moe-top-k --moe-topk-norm-calibration")
 
         def fake_cmake_build(csrc, bdir, target, defs, vcvars, bat_name):
             if target == "strata-vision":                    # the CPU image reader, as in the CUDA path

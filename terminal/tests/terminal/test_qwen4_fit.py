@@ -157,9 +157,9 @@ class Rule(unittest.TestCase):
         self.assertEqual(T.recommend(107.7, 64.0, unified=True, gpu_cap_gib=107.7), {"build": "Ultra", "ple": "Q8"})
         # Smaller 32 GiB cap (card budget 28 GiB, PLE on SSD): Balanced fits (22.6 GiB + work + KV <= 28 GiB), Ultra does not
         self.assertEqual(T.recommend(32.0, 64.0, unified=True, gpu_cap_gib=32.0)["build"], "Balanced")
-        # Pinned UD-Q4_K_XL revision, byte sizes and SHA-256 hashes in qwen4_family
-        self.assertEqual(F.GGUF_REVISION, "85a51187d937d87d799be9a10fa30732ee31432c")
-        self.assertEqual(F.GGUF_FILES["shard1"][1:], (24_719_106_144, "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8"))
+        # Pinned UD-Q4_K_XL revision (Unsloth Dynamic v3.1), byte sizes and SHA-256 hashes in qwen4_family
+        self.assertEqual(F.GGUF_REVISION, "3260a77d6f04ad2a5b227b1915b6a1d148140fad")
+        self.assertEqual(F.GGUF_FILES["shard1"][1:], (24_719_106_144, "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6"))
         self.assertEqual(F.GGUF_FILES["shard2"][1:], (11_520_258_240, "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"))
         self.assertEqual(F.GGUF_FILES["mtp"][1:], (2_006_805_984, "397b01d27efe1fc0f3f53bafb33f9d4f065cb1c22d7e4b5d042823e03b571f89"))
         self.assertEqual(F.GGUF_FILES["mmproj"][1:], (902_822_144, "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e"))

@@ -2,14 +2,15 @@
 
 Setting (owner 2026-12-04: only files pinned identical by SHA-256 may come from either host, and the choice is the person's):
 
-* ``auto`` (the default): at the start of a download of a file that both Hugging Face and ModelScope hold (Unsloth's Qwen4 GGUFs and the Qwen4
+* ``huggingface`` (the default): that source (no fallback to another host).
+* ``modelscope``: that source (ModelScope keeps Hugging Face as its fallback after an error).
+* ``auto`` (only when chosen explicitly): at the start of a download of a file that both Hugging Face and ModelScope hold (Unsloth's Qwen4 GGUFs and the Qwen4
   draft layer: the files Strata pins by SHA-256, so a copy from either is checked against the same hash) the two are measured for a few seconds
   and the faster one is used, wherever the PC is (Hugging Face from the US or Spain, ModelScope where it measures faster); the other is the
   fallback, and a download that crawls or breaks switches to it.  Never silent: the choice and its reason are said.
-* ``huggingface`` / ``modelscope``: that source (ModelScope keeps Hugging Face as its fallback after an error; Hugging Face has none).
 
-Where it is kept: ``download-source.json`` beside the user's settings.json (setup.source_home(): the app's data folder, or %APPDATA%/Strata, ~/.config/strata; never the Control folder, which an update replaces) (``{"download_source": "auto"}``); the app's settings screen and
-``setup.py --set-source`` write it.  Order of precedence: ``--source`` / ``STRATA_SOURCE`` of this run, then the saved setting, then ``auto``.
+Where it is kept: ``download-source.json`` beside the user's settings.json (setup.source_home(): the app's data folder, or %APPDATA%/Strata, ~/.config/strata; never the Control folder, which an update replaces) (``{"download_source": "huggingface"}``); the app's settings screen and
+``setup.py --set-source`` write it.  Order of precedence: ``--source`` / ``STRATA_SOURCE`` of this run, then the saved setting, then ``huggingface``.
 
 Nothing here touches the network by itself except ``measure``, which is given the opener (setup's ``_urlopen``: the acquisition rule applies).
 """
@@ -64,17 +65,15 @@ def save(home: "str | os.PathLike[str]", value: str) -> Path:
 
 
 def effective(asked: str | None, home: "str | os.PathLike[str] | None") -> tuple[str, str]:
-    """(choice, where it came from): this run's word (``--source`` / STRATA_SOURCE) first, then the saved setting, then ``auto``."""
+    """(choice, where it came from): this run's word (``--source`` / STRATA_SOURCE) first, then the saved setting, then ``huggingface``."""
     word = (asked or "").strip().lower()
     word = {"ms": "modelscope", "hf": "huggingface"}.get(word, word)
-    if word in CHOICES and word != "auto":
-        return word, "this run's --source"
-    if word == "auto":                                  # an explicit "auto" is a choice too: it beats a saved one
-        return "auto", "this run's --source"
+    if word in CHOICES:
+        return word, "this run's --source"              # an explicit "auto" is a choice too: it beats a saved one
     kept = saved(home)
     if kept:
         return kept, "the Download source setting"
-    return "auto", "the default"
+    return "huggingface", "the default"
 
 
 def measure(url: str, size: int | None, opener: Callable, *, conns: int = PROBE_CONNS, per: int = PROBE_BYTES, cap: float = PROBE_CAP_S,

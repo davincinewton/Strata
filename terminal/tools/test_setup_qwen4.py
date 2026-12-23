@@ -847,8 +847,8 @@ class GgufBuild(unittest.TestCase):
         self.assertEqual(set(qwen4_family.GGUF_QUANTS), set(qwen4_family.GGUF_BUILDS))
         self.assertEqual(qwen4_family.GGUF_BUILD, qwen4_family.GGUF_BUILDS[0])                      # the default pick keeps the old name
         self.assertEqual(qwen4_family.GGUF_FILES["shard1"], qwen4_family.GGUF_QUANTS["UD-Q4_K_XL"]["shard1"])
-        self.assertEqual(qwen4_family.GGUF_QUANTS["UD-IQ4_XS"]["shard1"], ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c"))
-        self.assertEqual(qwen4_family.GGUF_QUANTS["UD-IQ3_XXS"]["shard1"], ("Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", 17_214_963_808, "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb"))
+        self.assertEqual(qwen4_family.GGUF_QUANTS["UD-IQ4_XS"]["shard1"], ("Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"))
+        self.assertEqual(qwen4_family.GGUF_QUANTS["UD-IQ3_XXS"]["shard1"], ("Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", 17_214_963_808, "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30"))
         for b, q in qwen4_family.GGUF_QUANTS.items():
             name, size, sha = q["shard1"]
             self.assertTrue(size and re.fullmatch(r"[0-9a-f]{64}", sha), b)
@@ -868,8 +868,8 @@ class GgufBuild(unittest.TestCase):
             self.assertEqual([x for x in a if x != f"/f/{b}.gguf"], [x for x in qwen4_family.gguf_engine_args("/f/x.gguf", "/f/s2.gguf", pack="/p", profile="/f/prof", ctx=65536) if x != "/f/x.gguf"])
 
     def test_the_ple_shard_is_per_quant(self):
-        """Unsloth's shard 2 is NOT one file: IQ4_NL (Q2-Q4), Q5_1 (Q5_K_*), Q8_0 (Q6_K*, Q8*): name, size and sha256 pinned per quant, the fit counts the bigger table."""
-        want = {"UD-Q4_K_XL": "IQ4_NL", "UD-IQ4_XS": "IQ4_NL", "UD-IQ3_XXS": "IQ4_NL", "UD-Q5_K_XL": "Q5_1", "UD-Q6_K_XL": "Q8_0", "UD-Q8_K_XL": "Q8_0"}
+        """Unsloth's shard 2 is NOT one file: IQ4_NL (Q2-Q4), Q8_0 (Q5_K_XL takes UD-Q6_K_XL's shard 2, Q6_K*, Q8*): name, size and sha256 pinned per quant, the fit counts the bigger table."""
+        want = {"UD-Q4_K_XL": "IQ4_NL", "UD-IQ4_XS": "IQ4_NL", "UD-IQ3_XXS": "IQ4_NL", "UD-Q5_K_XL": "Q8_0", "UD-Q6_K_XL": "Q8_0", "UD-Q8_K_XL": "Q8_0"}
         for b, kind in want.items():
             self.assertEqual(qwen4_family.gguf_ple_kind(b), kind, b)
             name, size, sha = qwen4_family.gguf_files(b)["shard2"]
@@ -878,7 +878,7 @@ class GgufBuild(unittest.TestCase):
             self.assertEqual(qwen4_fit.gguf_ple_bytes(b), size)
             self.assertTrue(qwen4_family.gguf_remote(b)["shard2"].endswith("/" + name), b)
         self.assertEqual(qwen4_family.gguf_files("UD-Q4_K_XL")["shard2"], qwen4_family.GGUF_FILES["shard2"])        # the old name: an earlier install is complete
-        self.assertEqual(len({qwen4_family.gguf_files(b)["shard2"] for b in want}), 3)
+        self.assertEqual(len({qwen4_family.gguf_files(b)["shard2"] for b in want}), 2)
         self.assertGreater(qwen4_fit.gguf_plan(24.0, 64.0, ctx=65536, build="UD-Q6_K_XL")[1], qwen4_fit.gguf_plan(24.0, 64.0, ctx=65536, build="UD-IQ3_XXS")[1] + 10)
 
     def test_the_fit_is_per_quant_and_never_blocks(self):
@@ -1018,7 +1018,7 @@ class GgufBuild(unittest.TestCase):
     def test_the_urls_follow_the_pinned_revision_and_the_repo_paths(self):
         urls = setup.qwen4_gguf_urls("shard2") + setup.qwen4_gguf_urls("mtp") + setup.qwen4_gguf_urls("mmproj")
         rev = qwen4_family.GGUF_REVISION
-        self.assertEqual(rev, "85a51187d937d87d799be9a10fa30732ee31432c")
+        self.assertEqual(rev, "3260a77d6f04ad2a5b227b1915b6a1d148140fad")
         self.assertIn(f"https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/{rev}/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", urls)
         self.assertIn(f"https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/{rev}/MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", urls)
         self.assertIn(f"https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/{rev}/mmproj-BF16.gguf", urls)

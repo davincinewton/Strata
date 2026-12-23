@@ -332,7 +332,7 @@ def gguf_trunk_bytes(build: str | None = None) -> int:
 
 
 def gguf_ple_bytes(build: str | None = None) -> int:
-    """Shard 2 of a quant (the PLE table, which the engine holds in RAM): IQ4_NL 11.5 GB, Q5_1 15.4 GB (UD-Q5_K_XL) or Q8_0 21.8 GB (UD-Q6_K_XL, UD-Q8_K_XL); GGUF_PLE_BYTES is the IQ4_NL one."""
+    """Shard 2 of a quant (the PLE table, which the engine holds in RAM): IQ4_NL 11.5 GB or Q8_0 21.8 GB (UD-Q5_K_XL takes UD-Q6_K_XL's Q8_0 shard 2); GGUF_PLE_BYTES is the IQ4_NL one."""
     from strata_control import qwen4_family
     kind = qwen4_family.gguf_ple_kind(build)
     return int(qwen4_family.GGUF_PLE_SHARDS[kind][1] or GGUF_PLE_BYTES_BY_KIND[kind])        # an unpinned size (a test fixture) takes the real one
