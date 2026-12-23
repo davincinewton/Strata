@@ -8363,10 +8363,13 @@ def custom_tags_in_use() -> dict:
 
 def run_tag(a, family: str, fam: dict, model: str) -> str:
     """The tag that names the pack, the run config and the start script: the family's own (<tag><size>) for a download or an official file, and for a
-    custom build <tag>custom-<name> (strata_control/custom_models.py), so a custom build never replaces the official install of the same size."""
+    custom build <tag>custom-<name> (strata_control/custom_models.py), so a custom build never replaces the official install of the same size.
+    With more than one card chosen, main() sets a._gpu_tag_suffix ("-gpu0-1") and it is appended, so the
+    config and script names say which GPUs' combination the install is for (a single card keeps the plain name)."""
+    suffix = getattr(a, "_gpu_tag_suffix", "") or ""
     official = fam["tag"] + model
     if not custom_requested(a):
-        return official
+        return official + suffix
     label = custom_models.clean_label(a.custom_label)
     source = os.path.abspath(os.path.expanduser(str(getattr(a, "custom_source", None) or a.gguf_dir)))
     try:
@@ -8376,7 +8379,7 @@ def run_tag(a, family: str, fam: dict, model: str) -> str:
     _CUSTOM.clear()
     _CUSTOM.update(label=label, family=family, model=model, source=source)
     ok(f"custom build: {label} (run as {family} {model}; its own settings file, {official} is not touched)")
-    return tag
+    return tag + suffix
 
 
 def custom_weight_bytes(native: Path) -> int:
@@ -8512,6 +8515,7 @@ def choices_from_config(cfg_path: Path) -> dict:
     """The setup answers a config was written with (family, size, context, KV, images, projection, network)."""
     cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     tag = cfg_path.stem[len("strata-"):]
+    tag = re.sub(r"-gpu\d+(?:-\d+)*$", "", tag)        # a multi-GPU install's name: the size is before the -gpu... combination
     if custom_models.is_custom_cfg(cfg):               # a custom build is read as the published size it is run as (base_family, base_model), whatever its own tag says
         tag = custom_models.FAMILY_TAGS.get(cfg["base_family"], "") + str(cfg.get("base_model") or "")
     special_fams = {**OWN_PATH_FAMILIES, **HY4_FAMILIES, **INKLING_FAMILIES, **LING32_FAMILIES, **QWEN4_FAMILIES}
@@ -13892,6 +13896,10 @@ def install_qwen4_poly(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
                  "setup); on an AMD or Mac card pick the Strata engine (STRATA_Q4LITE_ENGINE=strata)")
     args = ["--model", str(shard1), "--max-context", str(ctx), "--kv", kv, "--kv-resident", "32768",
             "--expert-profile", str(profile), "--conversation-cache-mib", "auto"]
+    # strata-poly finds shard 2 by shard 1's name (-00001- -> -00002-); when the PLE table is another
+    # quant's shard 2 (UD-Q5_K_XL takes UD-Q6_K_XL's Q8_0 table), name it explicitly instead.
+    if shard2.name != shard1.name.replace("-00001-of-", "-00002-of-", 1):
+        args += ["--ple-gguf", str(shard2)]
     if moe_k is not None:   # the override goes into args directly: server-poly.py passes the config's args verbatim
         args += ["--moe-top-k", str(moe_k)]
         if moe_cal:
@@ -16255,6 +16263,9 @@ def main() -> int:
             cuda12_min_driver(feed=True)                   # the CUDA 12 package's driver floor: the installed package, else the signed feed (#4247)
             if note := cuda12_driver_warning(driver_major(gpu)):
                 warn(note)
+    # More than one card: the run config, start script and pack names say which combination
+    # (run_tag appends this); a single card keeps the plain name.
+    a._gpu_tag_suffix = "-gpu" + "-".join(str(i) for i in sorted(sel)) if len(sel) > 1 else ""
     if gpu["vram_gb"] < 11:
         warn("less than 12 GB of " + ("GPU memory (this APU's carve-out + shared memory)" if gpu.get("uma") else "VRAM")
              + ": Strata will run, but most experts stay on the CPU and it will be slow")

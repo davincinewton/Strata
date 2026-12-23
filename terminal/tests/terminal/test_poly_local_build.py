@@ -308,6 +308,35 @@ class PolyInstallBuildFirst(unittest.TestCase):
             self.assertEqual(self.install(), 0)
         self.assertEqual(self.calls, ["config"])                   # the config is written; the engine is not compiled
 
+    def install_capturing(self, model):
+        """install_qwen4_poly with the GGUF fetch returning the real file names and the config captured."""
+        self.a.model = model
+        captured = {}
+
+        def fetch(a, what, folder, own, model, **kw):
+            return Path(folder) / self.setup.qwen4_family.gguf_files(model)[what][0]
+
+        with mock.patch.object(self.setup, "qwen4_gguf_fetch", side_effect=fetch), \
+             mock.patch.object(self.setup, "write_setup_config",
+                               side_effect=lambda path, cfg, *a, **kw: captured.update(cfg=cfg)):
+            rc = self.setup.install_qwen4_poly(self.a, "qwen4", {"arch": "qwen4exp_q4_lite"},
+                                               {"index": 0, "arch": 86}, False, False, 13, 8099, None,
+                                               vram_gib=8, ram_gib=91, unified=False, backend="cuda")
+        self.assertEqual(rc, 0)
+        return captured["cfg"]
+
+    def test_ud_q5_k_xl_names_the_q6_shard_2_explicitly(self):
+        """strata-poly derives shard 2 from shard 1's name; UD-Q5_K_XL takes UD-Q6_K_XL's Q8_0 shard 2,
+        so the config must pass it with --ple-gguf or the engine looks for a file that is not there."""
+        cfg = self.install_capturing("UD-Q5_K_XL")
+        self.assertIn("--ple-gguf", cfg["args"])
+        ple = cfg["args"][cfg["args"].index("--ple-gguf") + 1]
+        self.assertEqual(Path(ple).name, "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf")
+
+    def test_ud_q4_k_xl_needs_no_ple_gguf(self):
+        cfg = self.install_capturing("UD-Q4_K_XL")                  # its own shard 2: the derived name works
+        self.assertNotIn("--ple-gguf", cfg["args"])
+
     def test_hip_with_the_override_fails_plainly_instead_of_writing_a_config(self):
         """strata-poly is compiled from source on CUDA cards only: on AMD with --moe-top-k selected, the
         installed component may predate the override, so setup stops rather than writing a config whose

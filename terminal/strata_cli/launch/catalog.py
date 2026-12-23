@@ -867,7 +867,9 @@ class Catalog:
 
     def installed_config(self, tag: str) -> Path | None:
         # M3: a strata-poly install names its config with a "-poly" suffix (it sits beside the Strata engine's
-        # config of the same model).  The stock name wins; the poly one is the fallback.
+        # config of the same model).  The stock name wins; the poly one is the fallback.  A multi-GPU install
+        # names its config with a "-gpu<indices>" combination (setup.py run_tag); the plain name wins over it,
+        # and a poly multi-GPU one over a Strata one is not preferred over the plain stock name either.
         from strata_control import qwen4_family
         folders = [self.root, *[p.path for p in self.places if p.path != self.root]]
         for suffix in ("", qwen4_family.QWEN4_POLY_TAG_SUFFIX):
@@ -876,6 +878,13 @@ class Catalog:
                 p = folder / name
                 if p.is_file():
                     return p
+        for folder in folders:
+            for p in sorted(folder.glob(f"strata-{tag.lower()}-gpu*.json")):
+                if not p.name.endswith(qwen4_family.QWEN4_POLY_TAG_SUFFIX + ".json"):
+                    return p                                   # a multi-GPU Strata install
+            for p in sorted(folder.glob(f"strata-{tag.lower()}-gpu*.json")):
+                if p.name.endswith(qwen4_family.QWEN4_POLY_TAG_SUFFIX + ".json"):
+                    return p                                   # a multi-GPU poly install
         return None
 
     def installed_with_files(self, tag: str) -> bool:
