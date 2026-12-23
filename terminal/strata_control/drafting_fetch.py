@@ -79,12 +79,12 @@ def plan(data_dir: str | Path, engine: str | os.PathLike[str] | None = None, *, 
         ready = drafting.qwen4_pack_ready(data_dir, engine, strata_tier=tier)
         gb = 0.0 if ready else drafting.QWEN4_DOWNLOAD_GB
         vram = drafting.qwen4_vram_gb(data_dir, engine, strata_tier=tier)
-        selq4 = drafting.qwen4_engine_reads_selq4(engine, strata_tier=tier)
+        selq4 = False  # selq4 selector pack deleted (MTP only for Qwen4)
         pack = str(drafting.qwen4_pack_path(data_dir, engine, strata_tier=tier))
         if ready:
             text = "The DFlash2 drafter is already on this computer."
         else:
-            packed_gb = round(drafting.QWEN4_CONVERTED_BYTES / 1e9, 2) if selq4 else drafting.QWEN4_PACK_GB
+            packed_gb = drafting.QWEN4_PACK_GB
             text = (f"The DFlash2 drafter is {drafting.QWEN4_DOWNLOAD_GB:.2f} GB to download (it is packed to {packed_gb:.2f} GB for the engine and the "
                     f"download is removed), from {drafting.QWEN4_REPO}, {drafting.QWEN4_LICENSE}. It needs about {vram:.1f} GB of graphics memory, "
                     "less than the MTP's layer, which is not loaded beside it.")
@@ -433,7 +433,7 @@ def ensure_qwen4(data_dir: str | Path, *, progress: Progress | None = None, canc
                  strata_tier: bool = False) -> Path:
     """Download, SHA-256 verify, pack, and selq4-convert `RadixArk/Qwen4-35B-A3B-Dflash2` under `data_dir`."""
     report = progress or (lambda *_: None)
-    wants_selq4 = drafting.qwen4_engine_reads_selq4(engine, strata_tier=strata_tier)
+    wants_selq4 = False  # selq4 selector pack deleted (MTP only for Qwen4)
     out = drafting.qwen4_target_path(data_dir)
     if drafting.qwen4_pack_ready(data_dir, engine, strata_tier=strata_tier):
         drafting.provide_vocab(data_dir)

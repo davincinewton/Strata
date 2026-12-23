@@ -19,8 +19,17 @@ from strata_cli.launch import settings as S
 from strata_cli.launch.runner import Runner
 from strata_control import profiles
 from strata_control import qwen4_family as F
-from tests.terminal.launch_support import Home, catalog
-from tests.terminal.test_qwen4_parallel_backend import CFG, HW_NVIDIA, ready
+from tests.terminal.launch_support import HW_12, Home, catalog
+
+CARD24 = {"name": "NVIDIA GeForce RTX 3090", "vram_gb": 24.0, "usable": True, "vendor": "nvidia", "index": 0}
+HW_NVIDIA = {**HW_12, "ram_gb": 64.0, "disk_free_gb": 900.0, "engine_vendor": "nvidia", "gpus": [CARD24]}
+CFG = {"exe": "component:strata-q4-lite", "arch": "qwen4exp_q4_lite", "model_name": "qwen4-35b-a3b-ud-q4_k_xl", "port": 8080, "tokenizer": "/m/tok",
+       "args": ["--native", "/m/trunk40.gguf", "--max-ctx", "32768"]}
+
+
+def ready():
+    """The engine takes --parallel (0.1.75.1 and later)."""
+    return mock.patch.object(F, "strata_parallel_ready", lambda *a, **k: True)
 import serve.server  # noqa: F401
 
 
@@ -36,7 +45,7 @@ class HandSetSurvivesLaunch(unittest.TestCase):
         self.lines = []
 
     def launch(self, *, port=8080, parallel=None):
-        s = S.LaunchSettings(family="qwen4-35b-a3b", model="Compact", context=32768, tune="skip", parallel=parallel, port=port)
+        s = S.LaunchSettings(family="qwen4-35b-a3b", model="UD-Q4_K_XL", context=32768, tune="skip", parallel=parallel, port=port)
         r = Runner(s, catalog=catalog(HW_NVIDIA), emit=self.lines.append)
         with mock.patch("strata_cli.launch.runner.engine_backend", lambda: "cuda"):
             r.ensure_profile(self.cfg)
@@ -91,11 +100,11 @@ class HandSetSurvivesLaunch(unittest.TestCase):
     def test_a_profile_from_before_the_marker_is_treated_as_written_by_a_launch(self):
         r, prof = self.launch()
         old = {k: v for k, v in prof.items() if k != "hand_set"}
-        old["overrides"] = {**old["overrides"], "parallel": 3}
+        old["overrides"] = {**old["overrides"], "parallel": 1}
         profiles.save(r.profile, old, expected_revision=profiles.load(r.profile)[1])
         _, prof = self.launch()
         self.assertEqual(prof["overrides"]["parallel"], profiles.load(r.profile)[0]["overrides"]["parallel"])
-        self.assertNotEqual(prof["overrides"]["parallel"], 3, "no marker: the launch's number replaces it, as before")
+        self.assertNotEqual(prof["overrides"]["parallel"], 1, "no marker: the launch's number replaces it, as before")
         self.assertEqual(self.said(), [])
 
     def test_taking_a_value_away_lets_a_launch_write_it_again(self):

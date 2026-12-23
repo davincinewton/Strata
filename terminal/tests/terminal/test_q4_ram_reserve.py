@@ -55,15 +55,6 @@ class Argv(unittest.TestCase):
             for build, backend in (("Compact", "cuda"), ("Balanced", "hip"), ("Ultra", "metal"), ("UD-Q4_K_XL", "cuda")):
                 self.assertEqual(F.ram_reserve_args(build, backend, 2048), [], (build, backend))
 
-    def test_ready_strata_q4_lite_gets_the_flag_and_the_qwen4exp_engine_nothing(self):
-        with mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"ram_reserve": True}):
-            self.assertEqual(F.ram_reserve_args("Compact", "cuda", 2048), ["--ram-reserve-mib", "2048"])
-            self.assertEqual(F.ram_reserve_args("Balanced", "hip", 13107), ["--ram-reserve-mib", "13107"])
-            self.assertEqual(F.ram_reserve_args("Compact", "metal", 2048), [])          # a Mac tier runs the qwen4exp strata
-            self.assertEqual(F.ram_reserve_args("UD-Q4_K_XL", "cuda", 2048), [])         # the GGUF build too: no such flag there
-            self.assertEqual(F.ram_reserve_args("Compact", "cuda", 0), [])
-            self.assertEqual(F.ram_reserve_args("Compact", "cuda", None), [])
-
     def test_serve_passes_the_flag_only_when_ready(self):
         cfg = {**STRATA, "args": [*STRATA["args"], "--ram-reserve-mib", "2048"]}
         with mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"ram_reserve": False}):

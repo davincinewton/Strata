@@ -29,11 +29,6 @@ class Expected(unittest.TestCase):
             self.assertEqual(DS.expected(b), "qwen4-bf16:" + F.HF_REVISION)
         self.assertEqual(F.HF_REVISION, "e45bb9529f2e6c3f4c2c91984926a3e1619f296d")     # Qwen's "Update MTP weights (1207)"
 
-    def test_the_gsq_builds_follow_their_own_pinned_file(self):
-        for b in F.GSQ_BUILDS:
-            self.assertEqual(DS.expected(b), "blk40-of:" + F.GGUF_QUANTS[b]["shard1"][2])
-        self.assertEqual(len({DS.expected(b) for b in F.GSQ_BUILDS}), 4)
-
     def test_the_strata_tiers_are_not_tracked(self):
         for b in ("Compact", "Balanced", "Ultra", None, "nonsense"):
             self.assertIsNone(DS.expected(b))
@@ -54,13 +49,6 @@ class State(unittest.TestCase):
             byhand = make_rt(d, "mine", None)                                           # no setup stamp: the person's own folder is never replaced
             self.assertEqual(DS.state(byhand, UD), "own")
             self.assertEqual(DS.state(make_rt(d, "nodense", "mtp_rt", files=("experts.bin",)), UD), "missing")
-
-    def test_a_gsq_runtime_is_current_only_for_its_own_file(self):
-        with tempfile.TemporaryDirectory() as d:
-            rt = make_rt(Path(d), "mtp-rt-blk40", "qwen4_mtp_rt", "blk40-of:" + F.GGUF_QUANTS["GSQ-RCO-IQ2_S"]["shard1"][2])
-            self.assertEqual(DS.state(rt, "GSQ-RCO-IQ2_S"), "current")
-            self.assertEqual(DS.state(rt, GSQ), "old")
-
 
 class RefreshNeeded(unittest.TestCase):
     def cfg(self, folder, rt_name="mtp-rt", **extra):
@@ -88,14 +76,6 @@ class RefreshNeeded(unittest.TestCase):
             self.assertFalse(DS.refresh_needed({"model_name": "qwen4-35b-a3b-ultra", "args": ["--model", str(d / "Qwen4-35B-A3B-Ultra.strata")], F.MTP_CONFIG_KEY: str(d / "mtp-rt")}), ".strata tiers keep their co-trained sidecar")
             self.assertFalse(DS.refresh_needed(None))
             self.assertFalse(DS.refresh_needed({}))
-
-    def test_a_gsq_config(self):
-        with tempfile.TemporaryDirectory() as d:
-            d = Path(d)
-            make_rt(d, "mtp-rt-blk40", "qwen4_mtp_rt")
-            cfg = {"model_name": "qwen4-35b-a3b-gsq-rco-iq3_xxs", "args": ["--native", str(d / "trunk.gguf")], F.MTP_CONFIG_KEY: str(d / "mtp-rt-blk40")}
-            self.assertEqual(F.build_of_config(cfg), GSQ)
-            self.assertTrue(DS.refresh_needed(cfg))
 
     def test_a_failed_rebuild_is_left_alone_for_a_while(self):
         with tempfile.TemporaryDirectory() as d:

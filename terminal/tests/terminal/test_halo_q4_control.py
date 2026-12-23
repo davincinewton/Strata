@@ -197,59 +197,6 @@ class HaloQ4ActiveOnStrixHaloTests(unittest.TestCase):
             F.write_uniform_profile(p_small, n_layer=4, n_expert=8)
             self.assertEqual(p_small.read_bytes(), _expected_uniform_bytes(4, 8))
 
-    def test_parallel_unblocked_for_strata_tiers_on_hip_only(self):
-        # Dict literal stays False so app/host tests remain pinned
-        self.assertIs(F.STRATA_BUILD_FLAG_READY["parallel"], False)
-        self.assertTrue(F.strata_parallel_ready("hip"))
-        self.assertFalse(F.strata_parallel_ready("cuda"))
-        self.assertFalse(F.strata_parallel_ready())
-
-        for tier in F.BUILDS:
-            self.assertTrue(F.parallel_offered(tier, "hip"), tier)
-            self.assertFalse(F.parallel_offered(tier, "cuda"), tier)
-            self.assertFalse(F.parallel_offered(tier, "metal"), tier)
-        for gguf in F.GGUF_BUILDS:
-            self.assertFalse(F.parallel_offered(gguf, "hip"), gguf)
-            self.assertEqual(F.parallel_for(gguf, 96.0, 32768, False, backend="hip"), 1, gguf)
-
-        # REVIEW-STRIX M8: the released one request on an AMD card, also with the switch on (a 128K multi-slot start was never shown); a person's --parallel N below still goes through
-        for vram in (96.0, None, 16.0):
-            self.assertEqual(F.parallel_for("Ultra", vram, 32768, False, backend="hip"), 1)
-        self.assertEqual(F.parallel_for("Compact", 96.0, 32768, False, backend="hip"), 1)
-        self.assertEqual(F.parallel_for("Ultra", 96.0, 32768, True, backend="hip"), 1)   # Loop on = 1 slot
-
-        self.assertEqual(F.parallel_args(32, "Ultra", "hip"), ["--parallel", "32"])
-        self.assertEqual(F.parallel_args(64, "Ultra", "hip"), ["--parallel", "64"])
-        self.assertEqual(F.parallel_args(128, "Ultra", "hip"), ["--parallel", "64"])
-        self.assertEqual(F.parallel_args(32, "Ultra", "hip", loop_on=True), [])
-
-    def test_serve_flags_allow_ple_io_mtp_screen_and_parallel(self):
-        self.assertEqual(F.STRATA_SERVE_FLAGS["--ple-io"], 1)
-        self.assertEqual(F.STRATA_SERVE_FLAGS["--mtp-screen"], 0)
-        self.assertNotIn("--ple-io", F.STRATA_SERVE_IGNORED)
-        self.assertIn("--threads", F.STRATA_SERVE_IGNORED)   # other ignored flags stay ignored
-
-        cfg = {
-            "exe": F.exe_reference("Ultra", "hip"),
-            "arch": F.ARCH,
-            "model_name": "qwen4-35b-a3b-ultra",
-            "backend": "hip",
-            "args": ["--model", "/m/Qwen4-35B-A3B-Ultra.strata", "--ple-gguf", "/m/ple.gguf", "--max-ctx", "32768",
-                     "--ple-io", "mmap", "--mtp-screen", "--parallel", "64"],
-        }
-        out = K.strata_engine_args(cfg, announce=False)
-        self.assertIn("--ple-io", out)
-        self.assertEqual(out[out.index("--ple-io") + 1], "mmap")
-        self.assertIn("--mtp-screen", out)
-        # --mtp-screen has arity 0 and must not swallow the following flag
-        self.assertIn("--parallel", out)
-        self.assertEqual(out[out.index("--parallel") + 1], "64")
-
-        # Without explicit --parallel the start asks for the released one request (no --parallel flag at all)
-        cfg_auto = dict(cfg, args=["--model", "/m/Qwen4-35B-A3B-Ultra.strata", "--ple-gguf", "/m/ple.gguf", "--max-ctx", "32768"])
-        out_auto = K.strata_engine_args(cfg_auto, announce=False)
-        self.assertTrue("--parallel" not in out_auto or out_auto[out_auto.index("--parallel") + 1] == "1")
-
     def test_gguf_run_args_uses_prefill_auto_on_hip_strix_halo_only(self):
         self.assertEqual(F.GGUF_RUN_ARGS[F.GGUF_RUN_ARGS.index("--prefill") + 1], "4096")   # constant untouched
         hip_args = F.gguf_engine_args("/m/trunk40.gguf", "/m/shard2.gguf", pack="/p", profile="/m/prof.bin", ctx=32768, backend="hip")
@@ -393,18 +340,6 @@ class ExactDefaultEnvTests(unittest.TestCase):
               mock.patch.object(F, "installed_engine_version", return_value=version),
               mock.patch.object(F, "_strix_halo_cards_ok", return_value=True)):
             return S.child_env(cfg)
-
-    def test_a_strata_build_start_carries_the_env(self):
-        env = self._child_env(dict(self.STRATA_CFG), ["gfx1151"])
-        self.assertEqual((env.get("STRATA_HALO_Q4"), env.get("STRATA_HALO_Q4_EXACT")), ("1", "1"))
-        self.assertNotIn("STRATA_RDNA23", env)
-        env = self._child_env(dict(self.STRATA_CFG), ["gfx1100"])
-        self.assertEqual((env.get("STRATA_RDNA23"), env.get("STRATA_RDNA23_EXACT")), ("1", "1"))
-        self.assertNotIn("STRATA_HALO_Q4", env)
-        for archs in (["gfx1101"], ["gfx1031"], ["gfx1201"]):
-            env = self._child_env(dict(self.STRATA_CFG), archs)
-            self.assertFalse([k for k in env if k.startswith(("STRATA_HALO_Q4", "STRATA_RDNA23"))], archs)
-        self.assertNotIn("STRATA_HALO_Q4", self._child_env(dict(self.STRATA_CFG), ["gfx1151"], version="0.1.75"))
 
     def test_the_persons_value_in_the_config_or_the_shell_wins(self):
         cfg = dict(self.STRATA_CFG, env={"STRATA_HALO_Q4": "0"})

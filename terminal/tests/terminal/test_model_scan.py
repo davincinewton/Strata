@@ -97,69 +97,6 @@ class Base(unittest.TestCase):
         return sorted((p.name, p.stat().st_size, p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).hexdigest()) for p in self.folder.iterdir())
 
 
-class BalancedFolder(Base):
-    """APP-QA's folder: Balanced.strata + PLE-Q8_0.gguf + MTP.strata. The PLE table was judged to be "the model"; it is a companion."""
-
-    def files(self):
-        ple = gguf_bytes(tensors=(("per_layer_token_embd.weight", 0),), name="ple")
-        return {q4.MODEL_FILES["Balanced"]: strata_bytes(b"balanced"), q4.PLE_FILES["Q8"]: ple, q4.MTP_FILE: strata_bytes(b"mtp sidecar")}
-
-    def test_companions_are_not_models(self):
-        contents = self.files()
-        for name, data in contents.items():
-            self.put(name, data)
-        before = self.snapshot()
-        r = model_scan.scan(self.folder, registry=scaled_registry(contents))
-        self.assertTrue(r["ok"])
-        self.assertEqual([b["model"] for b in r["builds"]], ["Balanced"])
-        b = r["builds"][0]
-        self.assertTrue(b["can_start"])
-        self.assertEqual(b["state"], "partial" if b["missing"] else "complete")
-        roles = {f["name"]: f["role"] for f in r["files"]}
-        self.assertEqual(roles[q4.PLE_FILES["Q8"]], "ple")
-        self.assertEqual(roles[q4.MTP_FILE], "mtp")
-        self.assertEqual(roles[q4.MODEL_FILES["Balanced"]], "model")
-        self.assertEqual({f["verified"] for f in r["files"]}, {"size"})
-        # pictures are wanted by default and not here: listed as missing, and they never stop the start
-        self.assertEqual([m["role"] for m in b["missing"]], ["vision"])
-        self.assertTrue(b["can_start"])
-        self.assertTrue(r["writes_nothing"])
-        self.assertEqual(self.snapshot(), before)
-
-    def test_ple_by_content_without_a_pin(self):
-        """A PLE table of another size (no pin): still a companion by its header, never a model."""
-        self.put("some-ple-table.gguf", gguf_bytes(tensors=(("per_layer_token_embd.weight", 0),)))
-        r = model_scan.scan(self.folder, registry=scaled_registry({}))
-        self.assertEqual(r["builds"], [])
-        self.assertEqual(r["files"][0]["role"], "ple")
-        self.assertTrue(any("companion" in p for p in r["problems"]))
-
-    def test_picking_the_ple_file_is_never_the_model(self):
-        """The picked file is a companion: the answer is the model beside it (Balanced), and the picked file stays a PLE table."""
-        contents = self.files()
-        for name, data in contents.items():
-            self.put(name, data)
-        r = model_scan.scan(self.folder / q4.PLE_FILES["Q8"], registry=scaled_registry(contents))
-        self.assertEqual([b["model"] for b in r["builds"]], ["Balanced"])
-        self.assertEqual({f["name"]: f["role"] for f in r["files"]}[q4.PLE_FILES["Q8"]], "ple")
-
-    def test_a_folder_of_companions_only_has_no_build(self):
-        contents = self.files()
-        for name in (q4.PLE_FILES["Q8"], q4.MTP_FILE):
-            self.put(name, contents[name])
-        r = model_scan.scan(self.folder, registry=scaled_registry(contents))
-        self.assertEqual(r["builds"], [])
-        self.assertTrue(any("companion" in p for p in r["problems"]))
-
-    def test_picking_the_model_file_takes_its_companions(self):
-        contents = self.files()
-        for name, data in contents.items():
-            self.put(name, data)
-        r = model_scan.scan(self.folder / q4.MODEL_FILES["Balanced"], registry=scaled_registry(contents))
-        self.assertEqual([b["model"] for b in r["builds"]], ["Balanced"])
-        self.assertEqual({f["role"] for f in r["builds"][0]["files"]}, {"model", "ple", "mtp"})
-
-
 class RenamedAndMissing(Base):
     def shards(self):
         files = q4.gguf_files("UD-Q4_K_XL")
@@ -343,35 +280,8 @@ class Odd(Base):
         self.assertEqual(r["files"][0]["role"], "other")
         self.assertTrue(any("cannot be read" in p for p in r["problems"]))
 
-    def test_the_real_tables_know_the_files(self):
-        reg = model_scan.Registry()
-        names = {p["name"] for p in reg.pins}
-        self.assertIn(q4.PLE_FILES["Q8"], names)
-        self.assertIn(q4.gguf_files("UD-IQ4_XS")["shard1"][0], names)
-        self.assertTrue(any(s["family"] == q4.FAMILY and s["model"] == "Balanced" for s in reg.sets))
-        # a file of exactly the published size of the Q8_0 PLE table is that table, whatever its name
-        self.assertEqual(reg.match("x.gguf", q4.FILES[q4.PLE_FILES["Q8"]][0], "ple")[0]["name"], q4.PLE_FILES["Q8"])
-
-
 class OldCheckerSeesTheSameFolder(Base):
     """`strata models import --plan` (the check the app used before the scan) judged the PLE table to be "the model" in APP-QA's folder."""
-
-    def test_the_ple_gguf_is_not_a_model_candidate(self):
-        from strata_control import models
-        from tests.terminal.strata_fixtures import synthetic_strata
-        manifest = {"format": "strata-v1.1", "arch": "qwen4exp_q4_lite", "config": {"model_type": "qwen4_moe"}}
-        self.put(q4.MODEL_FILES["Balanced"], synthetic_strata(manifest))
-        self.put(q4.PLE_FILES["Q8"], gguf_bytes(tensors=(("per_layer_token_embd.weight", 0),)))
-        self.put(q4.MTP_FILE, synthetic_strata(manifest))
-        shards, _readers, _cut = models._list_gguf(self.folder)
-        self.assertEqual(shards, [])                                         # the PLE table is not listed as a model file
-        plan = models.plan_import(str(self.folder))
-        self.assertEqual(plan["file_kind"], "strata")
-        self.assertNotIn("unsupported_or_missing_architecture", plan["issues"])
-        with self.assertRaises(Exception) as caught:
-            models.plan_import(str(self.folder / q4.PLE_FILES["Q8"]))
-        self.assertIn("per-layer embeddings", str(caught.exception))
-
 
 class Cli(Base):
     def test_strata_scan_json_and_words(self):

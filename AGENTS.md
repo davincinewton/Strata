@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Version 0.2.31, engine 0.1.80. The public model families are
+Version 0.2.31, engine 0.1.89. The public model families are
 Qwen3.8-Flash-Next and Qwen3.6-35B-A3B. Read **[docs/AI_REFERENCE.md](docs/AI_REFERENCE.md)** for model availability, APIs, hardware limits and
 source-backed claims. Articles and videos should use **[docs/MEDIA_KIT.md](docs/MEDIA_KIT.md)**.
 
@@ -81,6 +81,31 @@ Source setup does not make an unsupported model or backend compatible. Strata's 
   through for weeks. See [CONTRIBUTING.md](.github/CONTRIBUTING.md#run-the-whole-check-before-you-merge) for the Windows and macOS side.
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
+
+## Current setup defaults and facts (2026-12-23)
+
+- **Qwen4 routed-expert override.** Setup defaults to `--moe-top-k 12` with `--moe-topk-norm-calibration token_alpha`
+  (Enter at the question, or `--yes`); an explicit flag wins, an explicit "no" turns it off. Prompt tokens stay at the
+  trained width; only decode routes at the override. MTP runs at the override width.
+- **Download source.** The default is Hugging Face. `auto` (measuring both hosts) and `modelscope` only when chosen
+  explicitly (`--source`, the setting, or the app's Download source).
+- **CUDA toolchain.** The pip-wheel compiler is CUDA 13.2.86. On glibc 2.42 or newer (Ubuntu 26.04 ships 2.43) the
+  floor is 13.2: CUDA 13.0/13.1 reject glibc 2.42+ headers in compiler identification. Older glibc keeps a present
+  13.0.88. The host compiler version is not gated; GCC 15.2 builds fine.
+- **Qwen4 engine choice.** Non-AMD cards under 10 GB go to strata-poly; AMD stays on the Strata engine (context
+  capped at 256K under 12 GB); otherwise setup asks, default Strata. In a source checkout the qwen4-lite engine is
+  built locally by default on CUDA and HIP, and the build stamp is only trusted when the binary actually carries
+  `--moe-top-k`. Poly builds locally from `engine-poly/` on CUDA only; an HIP poly run with the override fails
+  plainly instead of writing a config for an unverified component.
+- **Unsloth GGUF pins.** The Qwen4-35B-A3B GGUFs are pinned to Unsloth Dynamic v3.1 (revision
+  `3260a77d6f04ad2a5b227b1915b6a1d148140fad`); shard 2 (the PLE table) and `mmproj` are unchanged from the
+  2026-12-04 pin. UD-Q5_K_XL takes UD-Q6_K_XL's Q8_0 shard 2, so the poly path passes it with `--ple-gguf`.
+- **Multi-GPU names.** With more than one card chosen, the run config, start script, log and pack names carry the
+  combination, e.g. `strata-qwen4-35b-a3b-ud-q5_k_xl-gpu0-1.json`. A single card keeps the plain name.
+- **Verified on hardware.** The 12 GB (RTX 3060) Strata path and the 8 GB (RTX 3060 Ti) poly path were run end to
+  end on Ubuntu 26.04 (glibc 2.43, GCC 15.2). MTP experts are resident in VRAM (about 929 MiB), not streamed; the
+  main model's experts stream through the expert cache. The HIP path was audited statically only; no AMD card was
+  available for a run.
 
 ## Contributing a change or report
 

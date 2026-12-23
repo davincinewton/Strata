@@ -44,28 +44,6 @@ class Files(unittest.TestCase):
         self.assertEqual(T.PLE_BYTES["Q8"], F.FILES[F.PLE_FILES["Q8"]][0])
         self.assertEqual((T.MTP_BYTES, T.VISION_BYTES, T.LOOP_BYTES), (375_226_368, 893_190_144, 147_355_424))
 
-    def test_the_family_names(self):
-        self.assertEqual(F.FAMILY, "qwen4-35b-a3b")
-        self.assertEqual(F.TITLE, "Qwen Qwen4-35B-A3B")
-        self.assertEqual((F.SHAPE, F.COMPONENT), ("q4_lite", "strata-q4-lite"))
-        self.assertEqual(F.BUILDS, ("Compact", "Balanced", "Ultra"))
-        self.assertEqual(F.model_key("Ultra"), "qwen4-35b-a3b-ultra")
-        self.assertEqual(F.build_of_model_name("qwen4-35b-a3b-balanced"), "Balanced")
-        self.assertEqual(F.build_of_model_name("qwen4-35b-a3b"), "Compact")
-        self.assertIsNone(F.build_of_model_name("ling-3.2-air-sq-96"))
-        self.assertEqual(F.build_of_file("C:/m/Qwen4-35B-A3B-Ultra.strata"), "Ultra")
-        self.assertIsNone(F.build_of_file("Qwen4-35B-A3B-MTP.strata"))
-        self.assertTrue(F.is_qwen4_model_path("/x/Qwen4-35B-A3B-PLE-Q4.gguf"))
-        self.assertFalse(F.is_qwen4_model_path("/x/Ling-3.2-Air-SQ-96.strata"))
-
-    def test_the_download_set(self):
-        self.assertEqual(F.files_of("Balanced"), ["Qwen4-35B-A3B-Balanced.strata", "Qwen4-35B-A3B-PLE-Q4.gguf", F.VISION_FILE, F.MTP_FILE])
-        self.assertNotIn(F.LOOP_FILE, F.files_of("Compact"))                 # Loop is off by default: its file is not in the set
-        self.assertIn(F.LOOP_FILE, F.files_of("Compact", loop=True))
-        self.assertEqual(F.files_of("Ultra", vision=False, mtp=False, ple="Q8"), ["Qwen4-35B-A3B-Ultra.strata", "Qwen4-35B-A3B-PLE-Q8_0.gguf"])
-        with self.assertRaises(KeyError):
-            F.files_of("Giant")
-
     def test_local_files_are_taken_at_their_pinned_size_only(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.dict(F.FILES, {F.MTP_FILE: (5, F.FILES[F.MTP_FILE][1])}):
             (Path(td) / F.MTP_FILE).write_bytes(b"12345")
@@ -105,20 +83,6 @@ class Sources(unittest.TestCase):
             self.assertEqual(F.urls_for("Qwen4-35B-A3B-Compact.strata", got[0]), ["https://example.invalid/m/Qwen4-35B-A3B-Compact-v3.strata"])        # v3 has new names on the repo, the v2 files stay there
             self.assertEqual(F.urls_for("Qwen4-35B-A3B-Balanced.strata", got[0]), ["https://example.invalid/m/Qwen4-35B-A3B-Balanced-v3.strata"])
             self.assertEqual(F.urls_for("Qwen4-35B-A3B-Ultra.strata", got[0]), ["https://example.invalid/m/Qwen4-35B-A3B-Ultra.strata"])         # Ultra stays v2
-
-    def test_a_source_set_by_hand_the_show_switch_or_a_file_list_the_family(self):
-        self.assertTrue(F.offered(None, env={F.SOURCE_ENV: "https://example.invalid/x"}, cfg={}))
-        self.assertTrue(F.offered(None, env={F.SHOW_ENV: "1"}, cfg={}))
-        self.assertTrue(F.offered(None, env={}, cfg={"qwen4_source": "https://example.invalid/y"}))
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(F.FILES, {"Qwen4-35B-A3B-Compact.strata": (3, "0" * 64)}):
-            unreleased = Path(td) / "s.json"                       # 0.2.26 ships released true: the unreleased case is pinned with a file of its own
-            unreleased.write_text(json.dumps({"released": False, "sources": [{"kind": "http", "base": "https://example.invalid/m"}]}), encoding="utf-8")
-            with mock.patch.object(F, "SOURCES_FILE", unreleased):
-                self.assertFalse(F.offered(td, env={}, cfg={}))
-                (Path(td) / "Qwen4-35B-A3B-Compact.strata").write_bytes(b"abc")
-                self.assertTrue(F.offered(td, env={}, cfg={}))
-            self.assertTrue(F.offered(td, env={}, cfg={}))         # released (the shipped file): offered with or without the file
-
 
 class Efforts(unittest.TestCase):
     def test_the_words(self):
@@ -281,16 +245,6 @@ class StrataFlagTable(unittest.TestCase):
                 self.assertIn(flag, args, role)
                 for other in {"mtp": ("--vision", "--loop-adapter"), "vision": ("--mtp", "--loop-adapter"), "loop": ("--mtp", "--vision")}[role]:
                     self.assertNotIn(other, args, (role, other))
-
-    def test_the_readiness_helpers(self):
-        self.assertEqual([F.mtp_ready(b) for b in ("Compact", "Balanced", "Ultra", "UD-Q4_K_XL", "Nope")], [True, True, True, True, False])
-        self.assertEqual([F.vision_ready(b) for b in ("Compact", "Ultra", "UD-Q4_K_XL")], [False, False, True])
-        with mock.patch.dict(F.STRATA_BUILD_FLAG_READY, {"mtp": False, "vision": True}):
-            self.assertTrue(F.vision_ready("Ultra") and not F.mtp_ready("Compact"))
-            self.assertIn("draft layer", F.coming_note("Compact", "cuda"))
-        self.assertTrue(F.strata_serve_ready())                                          # the engine's --serve is there (SHIP, GATE-Q4-SERVE)
-        self.assertIn("oming with the engine", F.STRATA_COMING_NOTE)
-
 
 class MillionContext(unittest.TestCase):
     """The model is natively 1,048,576 tokens (Q4-1M proved needles at 256K, 512K and 1M on UD-Q4_K_XL): the menu offers 512K and 1M, the default stays 128K, nothing is blocked, no rope scaling."""

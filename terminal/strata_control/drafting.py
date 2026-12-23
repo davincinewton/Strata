@@ -1088,36 +1088,22 @@ def qwen4_converted_ok(data_dir: str | Path | None) -> bool:
     return converted_ok(data_dir, size=QWEN4_CONVERTED_BYTES, sha256=QWEN4_CONVERTED_SHA256, name=QWEN4_CONVERTED_NAME)
 
 
-def qwen4_engine_reads_selq4(exe: str | os.PathLike[str] | None = None, *, strata_tier: bool = False) -> bool:
-    """Both CUDA engines (`strata` with `_MARK_SELQ4` and `strata-q4-lite` with `dflash2=1`) natively read Q4_0 selector codebooks."""
-    if not exe:
-        return True
-    p_name = str(exe).replace("\\", "/").rsplit("/", 1)[-1].lower()
-    if strata_tier or p_name.startswith("strata-q4-lite"):
-        return engine_reads_qwen4_dflash2(exe, strata_tier=True)
-    return engine_reads_selector_q4(exe)
-
-
+# Qwen4 DFlash2 is not used in fastengine (MTP only): the Q4_0-selector (selq4) pack choice is
+# deleted.  qwen4_pack_path / qwen4_pack_ready / qwen4_vram_gb below name only the BF16-selector pack;
+# they remain for callers that still fetch a Qwen4 pack, but decide()/choice_of() never start DFlash2
+# for a Qwen4 model.
 def qwen4_pack_path(data_dir: str | Path, engine: str | os.PathLike[str] | None = None, *, strata_tier: bool = False) -> Path:
-    if qwen4_converted_ok(data_dir) and qwen4_engine_reads_selq4(engine, strata_tier=strata_tier):
-        return qwen4_converted_path(data_dir)
-    if qwen4_pack_ok(data_dir) or _here(qwen4_target_path(data_dir)):
-        return qwen4_target_path(data_dir)
-    if qwen4_converted_ok(data_dir):
-        return qwen4_converted_path(data_dir)
     return qwen4_target_path(data_dir)
 
 
 def qwen4_pack_ready(data_dir: str | Path | None, engine: str | os.PathLike[str] | None = None, *, strata_tier: bool = False) -> bool:
     if not data_dir:
         return False
-    if qwen4_converted_ok(data_dir) and qwen4_engine_reads_selq4(engine, strata_tier=strata_tier):
-        return True
     return qwen4_pack_ok(data_dir)
 
 
 def qwen4_vram_gb(data_dir: str | Path | None = None, engine: str | os.PathLike[str] | None = None, *, strata_tier: bool = False) -> float:
-    return QWEN4_DRAFTER_GB["dflash2_selq4" if qwen4_engine_reads_selq4(engine, strata_tier=strata_tier) else "dflash2"]
+    return QWEN4_DRAFTER_GB["dflash2"]
 
 
 def qwen4_window_for(backend: str | None, archs: Any = None, vram_mib: float | None = None,
@@ -2086,13 +2072,11 @@ def choice_of(mode: Any, *, model_name: str | None = None, family: str | None = 
     if asked == "mtp":
         return "mtp"
     if pack is None and is_qwen4_model(model_name, family, args=args):
-        if asked != "dflash2":
-            return "off" if asked == "auto" and qwen4_auto_plain(backend, model_name, vram_mib) else "mtp"
-        tier = is_qwen4_strata_tier(model_name, args=args, backend=backend)
-        if sycl_tier_df2_unflagged(backend, engine, tier):
-            return "off" if qwen4_auto_plain(backend, model_name, vram_mib) else "mtp"      # Intel Arc tier whose engine has no DFlash2-alone flags: what Auto starts (QWEN4_SYCL_TIER_DF2)
-        return "dflash2" if (ENGINE_SERVES_DFLASH2 and qwen4_arch_ok(backend, archs)
-                             and engine_reads_qwen4_dflash2(engine, strata_tier=tier)) else "mtp"
+        # fastengine: Qwen4 is MTP-only.  DFlash2 asked by name falls back to MTP, as it already did
+        # wherever the engine/arch did not serve it; Auto keeps the MTP (or plain where Auto means plain).
+        if asked == "auto" and qwen4_auto_plain(backend, model_name, vram_mib):
+            return "off"
+        return "mtp"
     if asked == "auto" and intel_plain(backend, model_name):
         return "off"                                          # Intel Arc IQ2_XS / IQ3_S: the plain decode that was gated (INTEL_PLAIN_BY_DEFAULT)
     if asked == "auto" and str(backend or "").strip().lower() != "metal" and (canonical_pack(args) if canonical is None else canonical):
@@ -2123,27 +2107,11 @@ def decide(mode: Any, *, klass: str = "other", model_name: str | None = None, fa
     if asked == "off":
         return Decision(asked, "off")
     if pack is None and is_qwen4_model(model_name, family, args=args):
+        # fastengine: Qwen4 is MTP-only.  DFlash2 asked by name falls back to MTP.
         have_mtp = mtp_here is not False
-        if asked in ("mtp", "dflash2") and qwen4_sycl_nofit(backend, model_name, vram_mib, asked):
-            return Decision(asked, "off", QWEN4_SYCL_NOFIT)       # Intel Arc: the build does not fit the card with that drafter: plain + lookup, and the person is told
-        if asked != "dflash2":
-            if asked == "auto" and qwen4_auto_plain(backend, model_name, vram_mib):
-                return Decision(asked, "off", qwen4_plain_note(backend, model_name, vram_mib))
-            return Decision(asked, "mtp") if have_mtp else Decision(asked, "off", NONE_HERE)
-        tier = is_qwen4_strata_tier(model_name, args=args, backend=backend)
-        if sycl_tier_df2_unflagged(backend, engine, tier):
-            if qwen4_auto_plain(backend, model_name, vram_mib):
-                return Decision(asked, "off", QWEN4_SYCL_TIER_DF2_PLAIN)
-            return Decision(asked, "mtp", QWEN4_SYCL_TIER_DF2_MTP) if have_mtp else Decision(asked, "off", NONE_HERE)
-        if not qwen4_arch_ok(backend, archs):
-            return Decision(asked, "mtp", NOT_THIS_CARD) if have_mtp else Decision(asked, "off", NONE_HERE)
-        if not (ENGINE_SERVES_DFLASH2 and engine_reads_qwen4_dflash2(engine, strata_tier=tier)):
-            return Decision(asked, "mtp", NOT_SERVED) if have_mtp else Decision(asked, "off", NONE_HERE)
-        reason = NOT_HERE if (blocked or not vocab_here) else NOT_DOWNLOADED if not qwen4_pack_ready(data_dir, engine, strata_tier=tier) else ""
-        if not reason:
-            q4_pack = qwen4_pack_path(data_dir, engine, strata_tier=tier)
-            return Decision(asked, "dflash2", flags=engine_flags(q4_pack, tap=tap or QWEN4_TAP))
-        return Decision(asked, "mtp", reason) if have_mtp else Decision(asked, "off", NONE_HERE)
+        if asked == "auto" and qwen4_auto_plain(backend, model_name, vram_mib):
+            return Decision(asked, "off", qwen4_plain_note(backend, model_name, vram_mib))
+        return Decision(asked, "mtp") if have_mtp else Decision(asked, "off", NONE_HERE)
     if asked == "auto" and intel_plain(backend, model_name):
         return Decision(asked, "off")                         # no drafter, no note: it is what Auto means here
     want = choice_of(asked, model_name=model_name, family=family, backend=backend, archs=archs, args=args, vram_mib=vram_mib, pack=pack, engine=engine)
