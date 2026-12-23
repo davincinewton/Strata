@@ -106,6 +106,24 @@ Source setup does not make an unsupported model or backend compatible. Strata's 
   end on Ubuntu 26.04 (glibc 2.43, GCC 15.2). MTP experts are resident in VRAM (about 929 MiB), not streamed; the
   main model's experts stream through the expert cache. The HIP path was audited statically only; no AMD card was
   available for a run.
+- **fastengine: engine 0.1.89 (upstream v0.2.37).** The main `strata` engine at the `q4_lite` geometry was
+  upgraded from upstream `v0.2.37` (`7c98495`, engine 0.1.89); the local `--moe-top-k` patch was re-applied on
+  top. The standalone `engine/src/q4lite/` host is kept but marked unused: setup never builds it, and the main
+  engine still links four shared CPU sources from it (`q4_moe_cpu*.cpp`, `q4_file.cpp`). `engine-poly/` is
+  untouched. Two build fixes were needed for nvcc 13.2: a missing `router_top10.hpp` include in `prefill.cpp`,
+  and an upstream `qsa_decode_attn.cu` probe that does not compile under nvcc 13.2.
+- **fastengine: Unsloth-only Qwen4 catalog, MTP only.** Qwen4-35B-A3B offers only the six Unsloth UD GGUF builds
+  (UD-Q4_K_XL, UD-IQ4_XS, UD-IQ3_XXS, UD-Q5_K_XL, UD-Q6_K_XL, UD-Q8_K_XL). The `.strata` tiers (Compact / Balanced /
+  Ultra) and the GSQ-RCO builds are deleted from the catalog, with their install code. Qwen4 drafting is MTP only:
+  `auto` starts the MTP layer, and an explicit DFlash2 choice falls back to MTP. The Qwen4 DFlash2 pack and the
+  BF16/`selq4` selector choice are removed from the Control. Prefill stays at the trained width 8; only decode
+  routes at the `--moe-top-k` override.
+- **fastengine: measured before / after (2026-12-23).** Same card (RTX 3060 12 GB), same model (UD-Q5_K_XL),
+  same config (`--moe-top-k 12`, `token_alpha`, MTP `--spec 3`, KV int8, 1M context), medians of 3 runs with
+  distinct prompts per run. Prefill on repetitive text (9,023 tokens): 1,784 tok/s on 0.1.80, 2,098 tok/s on
+  0.1.89 (+17.6%). Prefill on diverse `docs/DETAILS.md` text (~19K tokens): 1,351 vs. 1,297 tok/s, within the
+  expert-cache warming noise between runs. Decode (256 tokens): 75.1 vs. 74.2 tok/s, draft acceptance ~0.9 on
+  both. Only CUDA sm_86 was built and measured; HIP, Metal and SYCL were not built or measured for 0.1.89.
 
 ## Contributing a change or report
 
